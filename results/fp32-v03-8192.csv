@@ -1,0 +1,2 @@
+version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization
+v03_smem_tiled,fp32,fp32,8192,8192,8192,135.474747,8.115990,true,0,shared_memory_tiling
