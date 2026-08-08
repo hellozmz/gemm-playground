@@ -1,0 +1,2 @@
+version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization
+v04_wgmma,bf16,bf16,8192,8192,8192,2.441541,450.335139,true,0,wgmma_cp_async_3stage
