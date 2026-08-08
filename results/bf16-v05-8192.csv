@@ -1,0 +1,2 @@
+version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization
+v05_tma,bf16,bf16,8192,8192,8192,1.661759,661.655478,true,0,wgmma_tma_3stage
