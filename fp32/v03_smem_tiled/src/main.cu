@@ -54,7 +54,7 @@ __global__ void gemm_fp32_v03(const float* A,const float* B,float* C,int M,int N
 }
 
 float median_ms(const Options& o,const float* A,const float* BT,float* C){
-  dim3 block(16,16),grid((o.m+15)/16,(o.n+15)/16);
+  dim3 block(16,16),grid((o.n+15)/16,(o.m+15)/16);
   for(int i=0;i<o.warmup;i++) gemm_fp32_v03<<<grid,block>>>(A,BT,C,o.m,o.n,o.k);
   CUDA_CHECK(cudaDeviceSynchronize());
   cudaEvent_t start,stop; CUDA_CHECK(cudaEventCreate(&start)); CUDA_CHECK(cudaEventCreate(&stop));
