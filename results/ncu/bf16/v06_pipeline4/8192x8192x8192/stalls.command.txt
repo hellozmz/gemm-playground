@@ -1,0 +1,1 @@
+/mnt/nvme1n1/ml_research/zmz/workspace/playground/bf16/v06_pipeline4/build/gemm_bench 8192 8192 8192 N T 
