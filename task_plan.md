@@ -21,6 +21,7 @@
 ./scripts/setup_python.sh
 ./.venv/bin/python scripts/collect_results.py
 ./.venv/bin/python scripts/plot_progress.py
+./scripts/final_audit.sh
 ```
 
 ## 完成边界

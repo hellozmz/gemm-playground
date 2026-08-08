@@ -151,3 +151,9 @@ python3 scripts/collect_results.py
 - 后续优先级：多 shape autotune、cluster shape/tile shape 搜索、边界路径、epilogue fusion、稳定时钟与多轮统计。
 
 完整结论见 `reports/FINAL_REPORT.md`，网络资料筛选见 `reports/RESEARCH.md`。
+
+最终小 shape 动态回归（14 个自写版本 + 4 个库组合）：
+
+```bash
+./scripts/final_audit.sh
+```
