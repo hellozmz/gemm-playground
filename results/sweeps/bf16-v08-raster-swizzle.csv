@@ -1,0 +1,13 @@
+raster,swizzle,version,track,dtype,m,n,k,avg_ms,tflops,correct,max_abs,optimization
+H,1,v08_scheduler_tuned,bf16,bf16,8192,8192,8192,1.41204,778.666,true,0,pingpong_scheduler_tuned
+H,2,v08_scheduler_tuned,bf16,bf16,8192,8192,8192,1.37743,798.232,true,0,pingpong_scheduler_tuned
+H,4,v08_scheduler_tuned,bf16,bf16,8192,8192,8192,1.50107,732.487,true,0,pingpong_scheduler_tuned
+H,8,v08_scheduler_tuned,bf16,bf16,8192,8192,8192,1.52451,721.225,true,0,pingpong_scheduler_tuned
+M,1,v08_scheduler_tuned,bf16,bf16,8192,8192,8192,1.85643,592.271,true,0,pingpong_scheduler_tuned
+M,2,v08_scheduler_tuned,bf16,bf16,8192,8192,8192,1.87104,587.649,true,0,pingpong_scheduler_tuned
+M,4,v08_scheduler_tuned,bf16,bf16,8192,8192,8192,1.915,574.158,true,0,pingpong_scheduler_tuned
+M,8,v08_scheduler_tuned,bf16,bf16,8192,8192,8192,1.7717,620.598,true,0,pingpong_scheduler_tuned
+N,1,v08_scheduler_tuned,bf16,bf16,8192,8192,8192,1.41619,776.388,true,0,pingpong_scheduler_tuned
+N,2,v08_scheduler_tuned,bf16,bf16,8192,8192,8192,1.37711,798.418,true,0,pingpong_scheduler_tuned
+N,4,v08_scheduler_tuned,bf16,bf16,8192,8192,8192,1.47896,743.437,true,0,pingpong_scheduler_tuned
+N,8,v08_scheduler_tuned,bf16,bf16,8192,8192,8192,1.52503,720.978,true,0,pingpong_scheduler_tuned
