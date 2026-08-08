@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.24)
+project(h200_gemm_library_baseline LANGUAGES CXX CUDA)
+find_package(CUDAToolkit REQUIRED)
+add_executable(gemm_baseline src/main.cu)
+target_compile_features(gemm_baseline PRIVATE cxx_std_17)
+target_compile_options(gemm_baseline PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3;-lineinfo>)
+target_link_libraries(gemm_baseline PRIVATE CUDA::cudart CUDA::cublas CUDA::cublasLt)
+set_target_properties(gemm_baseline PROPERTIES CUDA_ARCHITECTURES 90a)
