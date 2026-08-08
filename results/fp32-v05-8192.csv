@@ -1,0 +1,2 @@
+version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization
+v05_register_2d,fp32,fp32,8192,8192,8192,38.116737,28.845901,true,0,register_2d_float4
