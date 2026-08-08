@@ -1,13 +1,7 @@
 # Reports
 
-- `versions/vNN.md`：每个优化版本的假设、正确性、timing、NCU 证据和下一步。
-- `figures/progress.png`：由 `scripts/plot_progress.py` 从 `results/timings.csv` 生成。
-- `final_report.md`：H200 实测完成后撰写的最终报告。
+- `FINAL_REPORT.md`：本次 H200 实测总结、NCU 证据与结论；
+- `RESEARCH.md`：网络教程和官方资料的筛选与阅读顺序；
+- `figures/h200-gemm-progress.png`：由 `scripts/plot_progress.py` 自动生成的性能轨迹。
 
-生成主 shape 图：
-
-```bash
-python3 -m pip install -r requirements.txt
-python3 scripts/plot_progress.py --m 4096 --n 4096 --k 4096
-```
-
+所有数字的 canonical 来源是 `results/timings.csv`、`results/ncu_summary.csv` 和 `results/sweeps/*.csv`。

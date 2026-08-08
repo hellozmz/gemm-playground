@@ -1,129 +1,33 @@
 #!/usr/bin/env python3
-"""Generate version-to-version H200 GEMM performance charts from timings.csv."""
-
+"""Generate a publication-ready H200 GEMM optimization trajectory."""
 from __future__ import annotations
-
-import argparse
-import csv
-import math
-from collections import defaultdict
+import argparse,csv
 from pathlib import Path
-
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-
-VERSION_ORDER = {f"v{i:02d}": i for i in range(12)}
-
-
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--input", type=Path, default=Path("results/timings.csv"))
-    parser.add_argument("--output", type=Path, default=Path("reports/figures/progress.png"))
-    parser.add_argument("--m", type=int, default=4096)
-    parser.add_argument("--n", type=int, default=4096)
-    parser.add_argument("--k", type=int, default=4096)
-    return parser.parse_args()
-
-
-def as_float(value: str) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return math.nan
-
-
-def load_rows(path: Path, shape: tuple[int, int, int]) -> list[dict[str, str]]:
-    with path.open(newline="", encoding="utf-8") as handle:
-        rows = list(csv.DictReader(handle))
-    m, n, k = shape
-    selected = [
-        row
-        for row in rows
-        if row.get("version") in VERSION_ORDER
-        and (int(row["m"]), int(row["n"]), int(row["k"])) == (m, n, k)
-        and row.get("correct", "").lower() == "true"
-        and math.isfinite(as_float(row.get("tflops", "")))
-    ]
-    selected.sort(key=lambda row: VERSION_ORDER[row["version"]])
-    return selected
-
-
-def latest_per_version(rows: list[dict[str, str]]) -> list[dict[str, str]]:
-    grouped: dict[str, list[dict[str, str]]] = defaultdict(list)
-    for row in rows:
-        grouped[row["version"]].append(row)
-    return [grouped[v][-1] for v in sorted(grouped, key=VERSION_ORDER.get)]
-
-
-def annotate(ax: plt.Axes, xs: list[int], ys: list[float], rows: list[dict[str, str]]) -> None:
-    for x, y, row in zip(xs, ys, rows):
-        action = row.get("optimization", "").strip() or row["version"]
-        ax.annotate(
-            f"{row['version']}\n{action}",
-            (x, y),
-            xytext=(0, 10),
-            textcoords="offset points",
-            ha="center",
-            fontsize=8,
-        )
-
-
-def main() -> None:
-    args = parse_args()
-    rows = latest_per_version(load_rows(args.input, (args.m, args.n, args.k)))
-    if not rows:
-        raise SystemExit(
-            f"No correct timing rows for {args.m}x{args.n}x{args.k} in {args.input}"
-        )
-
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    fig, axes = plt.subplots(2, 1, figsize=(13, 10), constrained_layout=True)
-
-    for track, color in (("fp32", "#4C78A8"), ("bf16", "#F58518")):
-        track_rows = [row for row in rows if row["track"] == track]
-        if not track_rows:
-            continue
-        xs = [VERSION_ORDER[row["version"]] for row in track_rows]
-        ys = [as_float(row["tflops"]) for row in track_rows]
-        axes[0].plot(xs, ys, marker="o", linewidth=2, color=color, label=track.upper())
-        annotate(axes[0], xs, ys, track_rows)
-
-    bf16_rows = [
-        row
-        for row in rows
-        if row["track"] == "bf16" and math.isfinite(as_float(row["ratio_to_cublas"]))
-    ]
-    if bf16_rows:
-        xs = [VERSION_ORDER[row["version"]] for row in bf16_rows]
-        ys = [as_float(row["ratio_to_cublas"]) for row in bf16_rows]
-        axes[1].plot(xs, ys, marker="o", linewidth=2, color="#E45756")
-        axes[1].axhline(1.0, color="black", linestyle="--", linewidth=1, label="cuBLASLt")
-        annotate(axes[1], xs, ys, bf16_rows)
-
-    shape_text = f"M={args.m}, N={args.n}, K={args.k}"
-    axes[0].set_title(f"H200 GEMM Optimization Progress — {shape_text}")
-    axes[0].set_ylabel("TFLOP/s")
-    axes[0].grid(alpha=0.25)
-    axes[0].legend()
-    axes[0].axvline(5.5, color="gray", linestyle=":", linewidth=1)
-    axes[0].text(5.55, axes[0].get_ylim()[0], "dtype / Tensor Core track boundary", fontsize=8)
-
-    axes[1].set_title("BF16 performance relative to cuBLASLt")
-    axes[1].set_xlabel("Optimization version")
-    axes[1].set_ylabel("Self / cuBLASLt")
-    axes[1].grid(alpha=0.25)
-    if bf16_rows:
-        axes[1].legend()
-
-    all_ticks = sorted({VERSION_ORDER[row["version"]] for row in rows})
-    tick_labels = [f"v{tick:02d}" for tick in all_ticks]
-    for ax in axes:
-        ax.set_xticks(all_ticks, tick_labels)
-
-    fig.savefig(args.output, dpi=180)
-    print(args.output)
-
-
-if __name__ == "__main__":
-    main()
-
+def main():
+ p=argparse.ArgumentParser();p.add_argument("--input",type=Path,default=Path("results/timings.csv"));p.add_argument("--output",type=Path,default=Path("reports/figures/h200-gemm-progress.png"));a=p.parse_args()
+ with a.input.open(newline="") as f: rows=list(csv.DictReader(f))
+ a.output.parent.mkdir(parents=True,exist_ok=True)
+ plt.rcParams.update({"font.size":9,"axes.titleweight":"bold","figure.facecolor":"white"})
+ fig,axs=plt.subplots(2,2,figsize=(15,9),gridspec_kw={"height_ratios":[2.2,1]},layout="constrained")
+ colors={"fp32":"#2563a6","bf16":"#e46c0a"}
+ for col,track in enumerate(("fp32","bf16")):
+  rs=[r for r in rows if r["track"]==track]; xs=list(range(1,len(rs)+1)); ys=[float(r["tflops"]) for r in rs]; ratios=[100*float(r["ratio_to_cublas"]) for r in rs]
+  ax=axs[0,col]; ax.plot(xs,ys,"o-",lw=2.3,color=colors[track]); ax.axhline(float(rs[0]["cublaslt_tflops"]),ls="--",lw=1.3,color="#555",label="cuBLASLt")
+  offsets={
+   ("bf16","v01"):(-18,12),("bf16","v02"):(0,22),("bf16","v03"):(16,10),
+   ("bf16","v04"):(0,18),("bf16","v05"):(0,18),("bf16","v06"):(0,-42),
+   ("bf16","v07"):(-18,18),("bf16","v08"):(10,20),
+  }
+  for x,y,r in zip(xs,ys,rs):
+   label=f"{r['version']}  {y:.1f}\n{r['optimization']}"; dx,dy=offsets.get((track,r["version"]),(0,12))
+   ax.annotate(label,(x,y),xytext=(dx,dy),textcoords="offset points",ha="center",va="bottom",fontsize=7.6,arrowprops=dict(arrowstyle="-",color="#999",lw=.6))
+  ax.set_title(f"{track.upper()} optimization trajectory — 8192³");ax.set_ylabel("TFLOP/s");ax.set_xticks(xs,[r["version"] for r in rs]);ax.grid(axis="y",alpha=.25);ax.legend(loc="upper left")
+  bx=axs[1,col]; bars=bx.bar(xs,ratios,color=colors[track],alpha=.82);bx.axhline(100,ls="--",lw=1.2,color="#555");bx.set_ylim(0,110);bx.set_ylabel("% of cuBLASLt");bx.set_xticks(xs,[r["version"] for r in rs]);bx.grid(axis="y",alpha=.2)
+  for b,v in zip(bars,ratios): bx.text(b.get_x()+b.get_width()/2,v+2,f"{v:.1f}%",ha="center",fontsize=8)
+ fig.suptitle("NVIDIA H200 GEMM: from naive kernels to Hopper scheduling",fontsize=15,fontweight="bold")
+ fig.savefig(a.output,dpi=200); print(a.output)
+if __name__=="__main__": main()
