@@ -2,6 +2,6 @@ build/
 **/build/
 *.ncu-rep
 logs/tmux/*.log
+logs/*.log
 results/environment/
 __pycache__/
-
