@@ -1,0 +1,2 @@
+timestamp,git_sha,gpu,version,track,dtype,m,n,k,median_ms,p10_ms,p90_ms,tflops,cublaslt_tflops,ratio_to_cublas,correct,max_abs,max_rel,optimization
+

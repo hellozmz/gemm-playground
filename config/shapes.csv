@@ -1,0 +1,14 @@
+suite,name,m,n,k,required,notes
+correctness,tiny_aligned,128,128,128,true,快速正确性
+correctness,odd_edges,257,263,269,true,验证边界处理
+correctness,rectangular,512,384,256,true,矩形正确性
+regression,square_1024,1024,1024,1024,true,快速性能回归
+regression,square_2048,2048,2048,2048,true,中型方阵
+regression,square_4096,4096,4096,4096,true,主展示 shape
+regression,square_8192,8192,8192,8192,true,大工作集
+llm,prefill_like,4096,4096,11008,true,大 K projection
+llm,projection,4096,11008,4096,true,大 N projection
+llm,large_projection,8192,28672,8192,false,高显存和长测量
+llm,small_m,128,4096,4096,true,inference small M
+boundary,gemv_boundary,1,4096,4096,false,单独报告不纳入普通 GEMM 几何平均
+
