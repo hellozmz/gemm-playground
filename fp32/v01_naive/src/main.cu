@@ -34,12 +34,12 @@ __global__ void init_data(float* p,size_t count,int salt){
   if(i<count) p[i]=float(int((i*17+salt*13)%31)-15)/16.0f;
 }
 
-__global__ void gemm_fp32_v01(const float* A,const float* BT,float* C,int M,int N,int K){
+__global__ void gemm_fp32_v01(const float* A,const float* B,float* C,int M,int N,int K){
   int m=blockIdx.x*blockDim.x+threadIdx.x;
   int n=blockIdx.y*blockDim.y+threadIdx.y;
   if(m<M && n<N){
     float acc=0.0f;
-    for(int k=0;k<K;k++) acc=fmaf(A[size_t(m)*K+k],BT[size_t(n)*K+k],acc);
+    for(int k=0;k<K;k++) acc=fmaf(A[size_t(m)*K+k],B[size_t(k)*N+n],acc);
     C[size_t(m)*N+n]=acc;
   }
 }
@@ -60,7 +60,7 @@ float median_ms(const Options& o,const float* A,const float* BT,float* C){
 
 void cublas_ref(cublasHandle_t h,const Options& o,const float* A,const float* BT,float* C){
   float alpha=1.0f,beta=0.0f;
-  CUBLAS_CHECK(cublasSgemm(h,CUBLAS_OP_T,CUBLAS_OP_N,o.n,o.m,o.k,&alpha,BT,o.k,A,o.k,&beta,C,o.n));
+  CUBLAS_CHECK(cublasSgemm(h,CUBLAS_OP_N,CUBLAS_OP_N,o.n,o.m,o.k,&alpha,BT,o.n,A,o.k,&beta,C,o.n));
 }
 
 int main(int argc,char** argv){
@@ -78,4 +78,3 @@ int main(int argc,char** argv){
   std::printf("v01_naive,fp32,fp32,%d,%d,%d,%.6f,%.6f,%s,%.9g,naive_uncoalesced\n",o.m,o.n,o.k,ms,tflops,correct?"true":"false",max_abs);
   CUDA_CHECK(cudaFree(A)); CUDA_CHECK(cudaFree(BT)); CUDA_CHECK(cudaFree(C)); return correct?0:3;
 }
-

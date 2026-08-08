@@ -17,7 +17,7 @@
 ./profile.sh stalls
 ```
 
-矩阵物理存储为 A `[M,K]` row-major、B-transposed `[N,K]` row-major、C `[M,N]` row-major；数学语义仍为 `C=A×B`。
+矩阵物理存储为 A `[M,K]` row-major、B `[K,N]` row-major、C `[M,N]` row-major。
 
 ## 分析假设
 
@@ -29,4 +29,3 @@
 ## 下一步
 
 v02 只交换线程到 M/N 的映射，让 warp 沿 N 维连续访问 B 和 C，不引入 shared memory，从而隔离 coalescing 的收益。
-
