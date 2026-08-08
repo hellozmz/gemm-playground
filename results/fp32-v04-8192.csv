@@ -1,0 +1,2 @@
+version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization
+v04_register_1d,fp32,fp32,8192,8192,8192,77.620895,14.165150,true,0,register_blocking_1d
