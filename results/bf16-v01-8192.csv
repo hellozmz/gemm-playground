@@ -1,0 +1,2 @@
+version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization
+v01_naive,bf16,bf16,8192,8192,8192,242.672058,4.530854,true,0,naive_cuda_core
