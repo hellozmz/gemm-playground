@@ -1,0 +1,7 @@
+build/
+**/build/
+*.ncu-rep
+logs/tmux/*.log
+results/environment/
+__pycache__/
+
