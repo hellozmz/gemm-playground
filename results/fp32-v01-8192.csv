@@ -1,0 +1,2 @@
+version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization
+v01_naive,fp32,fp32,8192,8192,8192,1203.635132,0.913492,true,0,naive_uncoalesced
