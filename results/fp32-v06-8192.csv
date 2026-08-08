@@ -1,0 +1,2 @@
+version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization
+v06_double_buffer,fp32,fp32,8192,8192,8192,32.117889,34.233620,true,0,async_double_buffer
