@@ -1,0 +1,8 @@
+version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization
+cublas_fp32,baseline,fp32,8192,8192,8192,21.434258,51.296931,true,0,library_reference
+version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization
+cublaslt_fp32,baseline,fp32,8192,8192,8192,21.425692,51.317439,true,0,library_reference
+version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization
+cublas_bf16,baseline,bf16,8192,8192,8192,1.235221,890.133680,true,0,library_reference
+version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization
+cublaslt_bf16,baseline,bf16,8192,8192,8192,1.235158,890.178611,true,0,library_reference
