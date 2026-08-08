@@ -1,0 +1,1 @@
+/mnt/nvme1n1/ml_research/zmz/workspace/playground/bf16/v07_warp_specialized/build/gemm_bench --m=8192 --n=8192 --k=8192 --iterations=20 --raster=H --swizzle=1 

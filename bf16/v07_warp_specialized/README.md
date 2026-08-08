@@ -27,6 +27,8 @@ M=8192 N=8192 K=8192 ITERS=20 ./run.sh
 
 `256³` 运行 CUTLASS device reference 并执行逐元素相等检查；8192³ 不重复运行 reference，以免把参考内核混入 steady-state 计时和 NCU kernel selection。
 
+在 NCU 2025.2.1 中，这个 CUTLASS adapter 的可见 kernel 名是 `device_kernel`。若用 C++ 模板名 `cutlass::Kernel` 过滤，NCU 会列出 available kernels 但报告 `No kernels were profiled`；`profile.sh` 已使用实测名称并配合 `--launch-skip 10 --launch-count 1`。
+
 注意：v07 使用 CUTLASS 标准 A row-major、B/C column-major 表达；v05 使用 CuTe 的等价 NT 物理表达。报告会把框架级 kernel/epilogue/scheduler 变化作为一个组合优化节点，不声称这是单行代码的纯变量实验。
 
 ## 下一步
