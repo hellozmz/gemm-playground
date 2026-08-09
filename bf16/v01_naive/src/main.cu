@@ -1,3 +1,6 @@
+// 教学目标：BF16 输入/输出，但暂不使用 Tensor Core。
+// 每个乘数先转成 FP32，在 CUDA Core 上乘加，作为“换 dtype 但不换执行管线”的基线；
+// NCU 中 Tensor pipe 应为 0，这也是验证 profiler 指标解释是否正确的对照组。
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 #include <cuda_bf16.h>

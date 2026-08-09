@@ -1,3 +1,6 @@
+// 教学目标：在 SMEM tile 之上加入一维 register blocking。
+// 技巧：一个线程计算多个相邻输出，把读取到寄存器的 A/B 值复用多次，
+// 用更高 ILP 换取更多寄存器；不要只用 occupancy 高低判断是否更快。
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 

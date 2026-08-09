@@ -1,3 +1,6 @@
+// 教学目标：第一次切换到 warp-level WMMA/Tensor Core。
+// 一个 warp 协同计算 MMA tile，所有 lane 必须一致参与 load/mma/store；
+// BF16×BF16 使用 FP32 accumulator，最后显式转换为 BF16 output。
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 #include <cuda_bf16.h>

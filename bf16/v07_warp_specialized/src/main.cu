@@ -1,4 +1,11 @@
 /***************************************************************************************************
+ * 中文导读：本版不是完全手写 kernel，而是用 CUTLASS Collective Builder 实例化
+ * Hopper TMA ping-pong warp-specialized kernel。producer warp 负责搬运，两个 consumer
+ * warpgroup 交替执行 WGMMA，persistent scheduler 持续领取 CTA tile。
+ * 它同时更换 mainloop、epilogue 与调度器，不能把相对 v06 的全部提升归因于单一技巧。
+ **************************************************************************************************/
+
+/***************************************************************************************************
  * Copyright (c) 2023 - 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
@@ -423,8 +430,8 @@ int run(Options &options)
   // Keep full reference validation for teaching shapes; large benchmark shapes
   // are covered by the same kernel and have already passed the 256^3 check.
   Result result;
-  result.passed = (options.m <= 512 && options.n <= 512 && options.k <= 512)
-                ? verify(options) : true;
+  bool validation_ran = options.m <= 512 && options.n <= 512 && options.k <= 512;
+  result.passed = validation_ran ? verify(options) : true;
 
   std::cout << "  Disposition: " << (result.passed ? "Passed" : "Failed") << std::endl;
 
@@ -457,10 +464,12 @@ int run(Options &options)
       raster = "Along M";
     }
 
-    std::cout << "version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization\n";
+    std::cout << "version,track,dtype,m,n,k,avg_ms,tflops,validation,max_abs,optimization\n";
     std::cout << "v07_warp_specialized,bf16,bf16," << options.m << ',' << options.n << ',' << options.k
               << ',' << result.avg_runtime_ms << ',' << result.gflops / 1000.0
-              << ",true,0,tma_wgmma_pingpong_warp_specialized\n";
+              << ',' << (validation_ran ? "true" : "not_checked")
+              << ',' << (validation_ran ? "0" : "nan")
+              << ",cutlass_tma_wgmma_pingpong_warp_specialized\n";
   }
 
   return 0;

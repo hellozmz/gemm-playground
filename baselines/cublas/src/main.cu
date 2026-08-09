@@ -1,3 +1,6 @@
+// 教学用途：该程序提供 cuBLAS/cuBLASLt 性能基线，不属于自写 kernel。
+// 必须与教学 kernel 使用相同 M/N/K、dtype、output、FP32 accumulate、alpha=1、beta=0；
+// 小 shape 才执行 CPU reference，大 shape 的 validation 明确标记为 not_checked。
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 #include <cublas_v2.h>
@@ -75,14 +78,16 @@ int run(const Options& o, cudaDataType type) {
   CUDA_OK(cudaEventRecord(start)); for(int i=0;i<o.iters;i++) CUBLAS_OK(launch()); CUDA_OK(cudaEventRecord(stop)); CUDA_OK(cudaEventSynchronize(stop));
   float total_ms=0; CUDA_OK(cudaEventElapsedTime(&total_ms,start,stop)); double ms=total_ms/o.iters;
 
+  bool validation_ran=o.m<=256&&o.n<=256&&o.k<=256;
   bool correct=true; double max_abs=0;
-  if(o.m<=256&&o.n<=256&&o.k<=256){
+  if(validation_ran){
     std::vector<T> ha(na),hb(nb),hc(nc); CUDA_OK(cudaMemcpy(ha.data(),A,na*sizeof(T),cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(hb.data(),B,nb*sizeof(T),cudaMemcpyDeviceToHost)); CUDA_OK(cudaMemcpy(hc.data(),C,nc*sizeof(T),cudaMemcpyDeviceToHost));
     for(int j=0;j<o.n;j++) for(int i=0;i<o.m;i++) { float ref=0; for(int kk=0;kk<o.k;kk++) ref+=host_value(ha[i+kk*o.m])*host_value(hb[kk+j*o.k]); float got=host_value(hc[i+j*o.m]); double d=std::abs(double(got-ref)); max_abs=std::max(max_abs,d); if(d>0.5+0.02*std::abs(ref)) correct=false; }
   }
   double tflops=2.0*o.m*o.n*o.k/(ms*1e9);
-  printf("version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization\n");
-  printf("%s_%s,baseline,%s,%d,%d,%d,%.6f,%.6f,%s,%.9g,library_reference\n",o.backend.c_str(),o.dtype.c_str(),o.dtype.c_str(),o.m,o.n,o.k,ms,tflops,correct?"true":"false",max_abs);
+  char const* validation=validation_ran?(correct?"true":"false"):"not_checked";
+  printf("version,track,dtype,m,n,k,avg_ms,tflops,validation,max_abs,optimization\n");
+  printf("%s_%s,baseline,%s,%d,%d,%d,%.6f,%.6f,%s,%.9g,library_reference\n",o.backend.c_str(),o.dtype.c_str(),o.dtype.c_str(),o.m,o.n,o.k,ms,tflops,validation,validation_ran?max_abs:NAN);
   cublasLtMatmulPreferenceDestroy(pref); cublasLtMatrixLayoutDestroy(la); cublasLtMatrixLayoutDestroy(lb); cublasLtMatrixLayoutDestroy(lc); cublasLtMatmulDescDestroy(op); cublasLtDestroy(lt); cublasDestroy(blas); cudaFree(workspace); cudaFree(A);cudaFree(B);cudaFree(C);
   return correct?0:3;
 }

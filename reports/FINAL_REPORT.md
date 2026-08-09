@@ -2,7 +2,7 @@
 
 ## 摘要
 
-在 NVIDIA H200、CUDA 12.9、NCU 2025.2.1 上固定 `8192³`，完成 6 个 FP32 CUDA Core 版本和 8 个 BF16 Hopper 版本。FP32 从 0.982 提升到 34.234 TFLOP/s（34.9×，cuBLASLt 的 66.7%）；BF16 从 4.531 提升到 796.203 TFLOP/s（175.7×，cuBLASLt 的 89.4%）。所有版本均独立构建、运行、profile，并以 code commit、result commit 和 annotated tag 留痕。
+在 NVIDIA H200、CUDA 12.9、NCU 2025.2.1 上固定 `8192³`，完成 6 个 FP32 CUDA Core 版本和 8 个 BF16 Hopper 教学版本。FP32 从 0.982 提升到手写 v06 的 34.234 TFLOP/s（34.9×，cuBLASLt 的 66.7%）；BF16 从 4.531 提升到手写/CuTe v05 的 661.655 TFLOP/s，再切换到 CUTLASS Builder kernel 并调参至 v08 的 796.203 TFLOP/s。所有版本均独立构建、运行和 profile，但 v07/v08 必须明确标为 CUTLASS 生成的 kernel，而不是完全自写实现。
 
 ![H200 GEMM 性能演进](figures/h200-gemm-progress.png)
 
@@ -13,16 +13,19 @@
 - FP32：FP32 input/output/accumulate；
 - BF16：BF16 input/output、FP32 accumulate；
 - steady-state CUDA event timing；
-- correctness：小 shape CPU/CUTLASS reference；
+- correctness：FP32 v01–v06、BF16 v01–v03 使用 cuBLAS reference，BF16 v04–v06 使用 CPU reference，BF16 v07–v08 使用 CUTLASS device reference；
 - reference：cuBLAS 与 cuBLASLt 同 shape、同 dtype/output；
 - NCU 与性能计时分开，避免 replay 后的内部平均值冒充真实性能。
+- 历史计时统计并不完全相同：前九个版本为逐 launch median，BF16 v04–v08 与库基线为批量 launch mean；canonical CSV 使用 `timing_statistic` 明示。
+- BF16 v04–v08 的 8192³ 性能运行跳过完整 reference，使用 `validation=not_checked`；正确性证据来自独立的小 shape 回归。
 
 ## 结果
 
-| Track | Naive | Best custom | cuBLASLt | Custom / library | Speedup |
+| Track | Naive | Best implementation | cuBLASLt | Implementation / library | Speedup |
 |---|---:|---:|---:|---:|---:|
 | FP32 | 0.982 | 34.234 | 51.317 | 66.7% | 34.9× |
-| BF16 | 4.531 | 796.203 | 890.179 | 89.4% | 175.7× |
+| BF16 手写/CuTe（至 v06） | 4.531 | 661.655（v05） | 890.179 | 74.3% | 146.0× |
+| BF16 CUTLASS Builder（v07–v08） | — | 796.203（v08） | 890.179 | 89.4% | — |
 
 ### FP32 结论
 
@@ -30,7 +33,7 @@ coalescing 带来首个 5× 跃升；shared-memory 与 register tiling 逐级增
 
 ### BF16 结论
 
-WMMA v03 只达到 28.3 TFLOP/s；WGMMA v04 进入 warpgroup 异步主循环后达到 450.3；TMA v05 达到 661.7。v06 的四级流水是关键反例：shared memory 从约 99 KiB/CTA 增到 132 KiB/CTA，active warps 从约 12.4% 降到 6.2%，吞吐回退到 364.7。回到三阶段并引入 ping-pong warp specialization 后，v07 达 774.7；v08 的 N/2 scheduler 配置稳定在 796.2。
+WMMA v03 只达到 28.3 TFLOP/s；WGMMA v04 进入 warpgroup 异步主循环后达到 450.3；TMA v05 达到 661.7。v06 的四级流水是关键反例：shared memory 从约 99 KiB/CTA 增到 132 KiB/CTA，active warps 从约 12.4% 降到 6.2%，吞吐回退到 364.7。v07 切换到 CUTLASS Collective Builder 的三阶段 ping-pong persistent kernel 后达到 774.7；v08 的 N/2 scheduler 配置稳定在 796.2。v06→v07 同时改变 mainloop、epilogue、pipeline 和 scheduler，不能把全部提升归因于单一优化动作。
 
 NCU full 指标显示 v08：
 

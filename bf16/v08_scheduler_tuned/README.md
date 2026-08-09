@@ -2,7 +2,7 @@
 
 ## 目标
 
-保持 v07 的 BF16 ping-pong warp-specialized kernel 不变，扫描 persistent tile scheduler 的两个运行时参数：
+保持 v07 的 CUTLASS Builder BF16 ping-pong warp-specialized kernel 不变，扫描 persistent tile scheduler 的两个运行时参数：
 
 - raster order：heuristic、沿 M、沿 N；
 - maximum CTA swizzle：1、2、4、8。
@@ -25,3 +25,5 @@ M=8192 N=8192 K=8192 ITERS=20 ./run.sh
 ## 教学要点
 
 调度参数不改变 FLOP 数和单 CTA 数学逻辑，却会改变 L2 局部性、cluster 映射与 SM 工作分配。正方形 GEMM 也不能假设 M/N raster 完全等价，必须在固定时钟/固定 shape 下实测并保留完整 sweep。
+
+与 v07 相同，完整 CUTLASS device reference 只在不超过 512³ 时运行；8192³ 性能行使用 `validation=not_checked`。`796.203 TFLOP/s` 是 CUTLASS kernel 调参结果，不能标为完全自写算子的性能。

@@ -1,3 +1,6 @@
+// 教学目标：用 shared memory 对 A/B 做分块。
+// 技巧：CTA 协作把 global-memory tile 搬入 SMEM，同一 tile 被多个线程重复消费；
+// 每轮 K tile 前后必须同步，边界元素写 0，保证非整齐 shape 也正确。
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a publication-ready H200 GEMM optimization trajectory."""
+"""从 canonical CSV 生成性能轨迹图；图中保留负优化和 CUTLASS 边界。"""
 from __future__ import annotations
 import argparse,csv
 from pathlib import Path
@@ -17,6 +17,10 @@ def main():
  for col,track in enumerate(("fp32","bf16")):
   rs=[r for r in rows if r["track"]==track]; xs=list(range(1,len(rs)+1)); ys=[float(r["tflops"]) for r in rs]; ratios=[100*float(r["ratio_to_cublas"]) for r in rs]
   ax=axs[0,col]; ax.plot(xs,ys,"o-",lw=2.3,color=colors[track]); ax.axhline(float(rs[0]["cublaslt_tflops"]),ls="--",lw=1.3,color="#555",label="cuBLASLt")
+  if track == "bf16":
+   # v07 起切换为 CUTLASS Builder kernel，用竖线避免把它误读为手写 v06 的单变量优化。
+   ax.axvline(6.5, ls=":", lw=1.3, color="#7c3aed")
+   ax.text(6.55, 0.03, "v07–v08: CUTLASS Builder", transform=ax.get_xaxis_transform(), fontsize=8, color="#6d28d9")
   offsets={
    ("bf16","v01"):(-18,12),("bf16","v02"):(0,22),("bf16","v03"):(16,10),
    ("bf16","v04"):(0,18),("bf16","v05"):(0,18),("bf16","v06"):(0,-42),

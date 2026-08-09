@@ -1,3 +1,3 @@
   Disposition: Passed
-version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization
-v07_warp_specialized,bf16,bf16,8192,8192,8192,1.41928,774.698,true,0,tma_wgmma_pingpong_warp_specialized
+version,track,dtype,m,n,k,avg_ms,tflops,validation,max_abs,optimization
+v07_warp_specialized,bf16,bf16,8192,8192,8192,1.41928,774.698,not_checked,nan,cutlass_tma_wgmma_pingpong_warp_specialized

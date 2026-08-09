@@ -1,4 +1,12 @@
 /***************************************************************************************************
+ * 中文导读：本版把 warp-level WMMA 升级为 Hopper warpgroup WGMMA。
+ * 128 个线程共同执行异步 MMA；A/B tile 仍由 cp.async 搬入 SMEM，并通过多 stage
+ * 与计算重叠。fence/commit/wait 是 WGMMA 生命周期的一部分，不能当成普通同步删掉。
+ * 本文件基于 CuTe 原语手工组织 mainloop，和 v03 相比同时改变 tile/layout/pipeline，
+ * 因而性能跃升不能全部归因于一条 WGMMA 指令。
+ **************************************************************************************************/
+
+/***************************************************************************************************
  * Copyright (c) 2024 - 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
@@ -611,9 +619,10 @@ int main(int argc, char** argv)
   }
   double cute_time = timer.seconds() / timing_iterations;
   CUTE_CHECK_LAST();
+  bool validation_ran = m <= 512 && n <= 512 && k <= 512 && transA == 'N' && transB == 'T';
   bool correct = true;
   double max_abs = 0.0;
-  if (m <= 512 && n <= 512 && k <= 512 && transA == 'N' && transB == 'T') {
+  if (validation_ran) {
     for (int j = 0; j < n; ++j) {
       for (int i = 0; i < m; ++i) {
         float ref = 0.0f;
@@ -624,9 +633,10 @@ int main(int argc, char** argv)
       }
     }
   }
-  printf("version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization\n");
+  char const* validation = validation_ran ? (correct ? "true" : "false") : "not_checked";
+  printf("version,track,dtype,m,n,k,avg_ms,tflops,validation,max_abs,optimization\n");
   printf("v04_wgmma,bf16,bf16,%d,%d,%d,%.6f,%.6f,%s,%.9g,wgmma_cp_async_3stage\n",
-         m,n,k,cute_time*1000,gflops/cute_time/1000.0,correct?"true":"false",max_abs);
+         m,n,k,cute_time*1000,gflops/cute_time/1000.0,validation,validation_ran?max_abs:NAN);
   if (!correct) return 3;
 
 #else

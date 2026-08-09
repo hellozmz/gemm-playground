@@ -1,4 +1,10 @@
 /***************************************************************************************************
+ * 中文导读：计算 kernel 与 v07 相同，只调 persistent tile scheduler 的 raster order
+ * 和最大 swizzle。它们不改变 FLOP 数，却会改变 CTA 遍历顺序、L2 局部性和 SM 分工。
+ * 正方形 GEMM 也不能假设 M/N raster 等价；必须 sweep 后保留完整原始数据。
+ **************************************************************************************************/
+
+/***************************************************************************************************
  * Copyright (c) 2023 - 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
@@ -423,8 +429,8 @@ int run(Options &options)
   // Keep full reference validation for teaching shapes; large benchmark shapes
   // are covered by the same kernel and have already passed the 256^3 check.
   Result result;
-  result.passed = (options.m <= 512 && options.n <= 512 && options.k <= 512)
-                ? verify(options) : true;
+  bool validation_ran = options.m <= 512 && options.n <= 512 && options.k <= 512;
+  result.passed = validation_ran ? verify(options) : true;
 
   std::cout << "  Disposition: " << (result.passed ? "Passed" : "Failed") << std::endl;
 
@@ -457,10 +463,12 @@ int run(Options &options)
       raster = "Along M";
     }
 
-    std::cout << "version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization\n";
+    std::cout << "version,track,dtype,m,n,k,avg_ms,tflops,validation,max_abs,optimization\n";
     std::cout << "v08_scheduler_tuned,bf16,bf16," << options.m << ',' << options.n << ',' << options.k
               << ',' << result.avg_runtime_ms << ',' << result.gflops / 1000.0
-              << ",true,0,pingpong_scheduler_tuned\n";
+              << ',' << (validation_ran ? "true" : "not_checked")
+              << ',' << (validation_ran ? "0" : "nan")
+              << ",cutlass_pingpong_scheduler_tuned\n";
   }
 
   return 0;

@@ -2,7 +2,7 @@
 
 ## 目标
 
-从 v05 的单 warpgroup 教学内核升级为 CUTLASS 3.x Hopper persistent warp-specialized 内核。显式选择：
+从 v05/v06 的手工 CuTe 主循环切换为 CUTLASS 3.x Collective Builder 生成的 Hopper persistent warp-specialized 内核。它是“如何选择和实例化生产级 CUTLASS kernel”的教学版本，不是完全手写 kernel，也不是相对 v06 的单变量实验。显式选择：
 
 - `KernelTmaWarpSpecializedPingpong` mainloop；
 - `TmaWarpSpecialized` epilogue；
@@ -25,7 +25,7 @@ M=8192 N=8192 K=8192 ITERS=20 ./run.sh
 ./profile.sh full
 ```
 
-`256³` 运行 CUTLASS device reference 并执行逐元素相等检查；8192³ 不重复运行 reference，以免把参考内核混入 steady-state 计时和 NCU kernel selection。
+`256³` 运行 CUTLASS device reference 并执行逐元素相等检查；8192³ 不重复运行 reference，以免把参考内核混入 steady-state 计时和 NCU kernel selection。因此大 shape 输出为 `validation=not_checked`，而不是虚构 `correct=true`；版本正确性证据来自独立的 256³ 回归。
 
 在 NCU 2025.2.1 中，这个 CUTLASS adapter 的可见 kernel 名是 `device_kernel`。若用 C++ 模板名 `cutlass::Kernel` 过滤，NCU 会列出 available kernels 但报告 `No kernels were profiled`；`profile.sh` 已使用实测名称并配合 `--launch-skip 10 --launch-count 1`。
 

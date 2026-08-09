@@ -1,3 +1,6 @@
+// 教学目标：为 BF16 CUDA-Core 路线加入 SMEM tiling。
+// 技巧与 FP32 v03 相同：CTA 合作加载、片上复用、边界补零；仍不使用 Tensor Core，
+// 便于证明仅靠缓存复用无法接近 Hopper 的 BF16 Tensor 峰值。
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 #include <cuda_bf16.h>

@@ -1,3 +1,6 @@
+// 教学目标：仍然是一线程一个输出，但重新安排 row/col 与 threadIdx 的映射。
+// 技巧：让一个 warp 的相邻线程访问连续的 B 和 C 元素，形成 coalesced transaction。
+// 本版故意不引入 SMEM，以便把“线程映射”收益与“数据复用”收益分开观察。
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 

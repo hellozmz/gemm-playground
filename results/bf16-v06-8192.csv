@@ -1,2 +1,2 @@
-version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization
-v06_pipeline4,bf16,bf16,8192,8192,8192,3.015197,364.656661,true,0,wgmma_tma_4stage
+version,track,dtype,m,n,k,avg_ms,tflops,validation,max_abs,optimization
+v06_pipeline4,bf16,bf16,8192,8192,8192,3.015197,364.656661,not_checked,nan,wgmma_tma_4stage

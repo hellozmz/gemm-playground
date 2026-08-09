@@ -1,3 +1,6 @@
+// 教学目标：用 cp.async 风格的异步拷贝和双缓冲覆盖 K-loop 的数据搬运延迟。
+// 技巧：stage 0 计算时预取 stage 1，随后交换读写缓冲；commit/wait 与
+// __syncthreads() 的顺序是正确性的关键。异步流水会增加 SMEM/寄存器压力。
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 #include <cuda_pipeline.h>

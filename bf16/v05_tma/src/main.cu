@@ -1,4 +1,11 @@
 /***************************************************************************************************
+ * 中文导读：本版保持 WGMMA 计算路径，把逐线程 cp.async 换成 Hopper TMA。
+ * TMA descriptor 在 host 侧描述张量布局，device 侧由少量线程发起整块搬运；
+ * transaction barrier 既传递“数据已到达”状态，也携带本轮期望字节数。
+ * 三阶段环形缓冲要同时维护 producer/consumer phase，复用 stage 前必须确认消费者结束。
+ **************************************************************************************************/
+
+/***************************************************************************************************
  * Copyright (c) 2024 - 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
@@ -557,9 +564,10 @@ int main(int argc, char** argv)
   }
   double cute_time = timer.seconds() / timing_iterations;
   CUTE_CHECK_LAST();
+  bool validation_ran = m <= 512 && n <= 512 && k <= 512 && transA == 'N' && transB == 'T';
   bool correct = true;
   double max_abs = 0.0;
-  if (m <= 512 && n <= 512 && k <= 512 && transA == 'N' && transB == 'T') {
+  if (validation_ran) {
     for (int j = 0; j < n; ++j) {
       for (int i = 0; i < m; ++i) {
         float ref = 0.0f;
@@ -570,9 +578,10 @@ int main(int argc, char** argv)
       }
     }
   }
-  printf("version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization\n");
+  char const* validation = validation_ran ? (correct ? "true" : "false") : "not_checked";
+  printf("version,track,dtype,m,n,k,avg_ms,tflops,validation,max_abs,optimization\n");
   printf("v05_tma,bf16,bf16,%d,%d,%d,%.6f,%.6f,%s,%.9g,wgmma_tma_3stage\n",
-         m,n,k,cute_time*1000,gflops/cute_time/1000.0,correct?"true":"false",max_abs);
+         m,n,k,cute_time*1000,gflops/cute_time/1000.0,validation,validation_ran?max_abs:NAN);
   if (!correct) return 3;
 
 #else

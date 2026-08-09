@@ -4,14 +4,17 @@
 
 ## 1. 为什么固定 8192³
 
-`8192³` 有约 1.10 TFLOP/次，矩阵维度同时满足 16/64/128 对齐，CTA 数量足以覆盖 H200 的 132 个 SM，kernel 时间又足够长，能降低 launch overhead 和 event 量化误差。它适合展示峰值路线，但不代表小 M、skinny GEMM 或 LLM 全部 shape；这是本教程明确的范围边界。
+一次 `M=N=K=8192` 的稠密 GEMM 包含约 `2MNK=1.10×10^12` 次浮点运算，即 1.10 TFLOP 的**计算量**（不是 TFLOP/s 性能）。矩阵维度同时满足 16/64/128 对齐，CTA 数量足以覆盖本机 H200 SXM 的 132 个已启用 SM，kernel 时间又足够长，能降低 launch overhead 和 event 量化误差。它适合展示峰值路线，但不代表小 M、skinny GEMM 或 LLM 全部 shape；这是本教程明确的范围边界。
 
 数值合同：
 
 - FP32：FP32 input/output，FP32 accumulation，CUDA Core 路线；
 - BF16：BF16 input/output，FP32 accumulation，Tensor Core 路线；
 - `alpha=1, beta=0`；
-- 小 shape 使用 CPU/CUTLASS device reference；正式性能与 cuBLAS/cuBLASLt 同 shape 对比。
+- 正确性 reference 按版本实现：FP32 v01–v06 与 BF16 v01–v03 使用 cuBLAS，BF16 v04–v06 使用 CPU，BF16 v07–v08 使用 CUTLASS device reference；
+- 8192³ 正式性能与 cuBLAS/cuBLASLt 的同 shape、同 dtype/output 数值合同对比。
+
+`reference` 用于判断结果正确；`baseline` 用于比较速度，两者不是同一个概念。BF16 v04–v08 的完整逐元素 reference 只在不超过 512³ 的教学 shape 上运行，因此其 8192³ 原始性能记录标记为 `validation=not_checked`，不能写成该次大 shape 已逐元素验证。
 
 ## 2. 进入实验环境
 
@@ -40,7 +43,7 @@ cd /mnt/nvme1n1/ml_research/zmz/workspace/playground
 
 ```text
 提出一个瓶颈假设 → 实现单个主要动作 → 小 shape correctness
-→ 8192³ CUDA event timing → Git code commit
+→ 8192³ CUDA event timing（记录 mean/median 的真实口径）→ Git code commit
 → NCU basic/roofline/stalls/full → Git result commit + annotated tag
 → 根据证据设计下一版
 ```
@@ -64,7 +67,7 @@ NCU 公共脚本使用 `--launch-skip 10 --launch-count 1`，分别采集：
 - `stalls`：Scheduler、Warp State、Occupancy、Launch、Source Counters；
 - `full`：关键教学证据和统一指标抽取。
 
-`.ncu-rep` 体积大而不进 Git；对应 command 和 raw CSV 进入 Git。重新生成：
+`.ncu-rep` 体积大而不进 Git；对应 target command 和 raw CSV 进入 Git，完整 NCU 参数由公共脚本与 profile mode 固定。重新生成：
 
 ```bash
 ncu --import report.ncu-rep --csv --page raw > report.csv
@@ -93,19 +96,19 @@ ncu --import report.ncu-rep --csv --page raw > report.csv
 | v04 | warpgroup WGMMA + 3-stage `cp.async` | 450.335 | 50.6% |
 | v05 | TMA + WGMMA，3 stage | 661.655 | 74.3% |
 | v06 | 4-stage pipeline | 364.657 | 41.0% |
-| v07 | persistent ping-pong warp specialization | 774.698 | 87.0% |
-| v08 | raster=N、CTA swizzle=2 | 796.203 | 89.4% |
+| v07 | 切换到 CUTLASS ping-pong persistent kernel | 774.698 | 87.0% |
+| v08 | CUTLASS kernel 上调优 raster=N、CTA swizzle=2 | 796.203 | 89.4% |
 
 关键源码关系：
 
 1. v03 先证明 Tensor Core 指令路径正确；
 2. v04 用 128-thread warpgroup 和 `wgmma.mma_async`，显式 fence/commit/wait；
 3. v05 用 TMA descriptor 和 transaction barrier 替代逐线程 `cp.async`；
-4. v06 把 3 stage 增至 4 stage，却因 shared memory 从约 99 KiB 墠至 132 KiB、active warps 从约 12.4% 降到 6.2%而明显回退；
-5. v07 使用 `KernelTmaWarpSpecializedPingpong`，producer/consumer 分工和 persistent scheduler 把 Tensor pipe 提至约 94.5%；
+4. v06 把 3 stage 增至 4 stage，却因 shared memory 从约 99 KiB 增至 132 KiB、active warps 从约 12.4% 降到 6.2% 而明显回退；
+5. v07 不再是对 v06 手写主循环的单变量修改，而是使用 CUTLASS Collective Builder 实例化 `KernelTmaWarpSpecializedPingpong`；producer/consumer 分工和 persistent scheduler 把 Tensor pipe 提至约 94.5%；
 6. v08 扫描 H/M/N × 1/2/4/8，N/2 最佳。完整表在 `results/sweeps/bf16-v08-raster-swizzle.csv`。
 
-注意 v03→v04 不只是单条指令变化，还包含 warpgroup tile、pipeline 和布局变化，因此不能把 15.9× 全部归因于 WGMMA。v04→v05 的对照更接近 `cp.async`→TMA，但 cluster launch 也是伴随变量。
+注意 v03→v04 不只是单条指令变化，还包含 warpgroup tile、pipeline 和布局变化，因此不能把 15.9× 全部归因于 WGMMA。v04→v05 的对照更接近 `cp.async`→TMA，但 cluster launch 也是伴随变量。v06→v07 还同时切换到 CUTLASS 生产级 mainloop、epilogue 和 scheduler，不能声称 2.12× 提升只来自 warp specialization。
 
 ## 6. 如何读 NCU，而不是只看一个百分比
 
@@ -130,7 +133,7 @@ python3 scripts/collect_results.py
 ./baselines/cublas/run.sh --backend cublaslt --dtype bf16 --m 8192 --n 8192 --k 8192 --iters 20
 ```
 
-实测 cuBLASLt：FP32 51.317 TFLOP/s，BF16 890.179 TFLOP/s。自写最佳分别达到 66.7% 和 89.4%。注意 FP32 baseline 允许库选择其生产级实现，而自写 FP32 路线有意限制为 CUDA Core 教学内核；这个比值是工程参考，不是硬件理论峰值利用率。
+实测 cuBLASLt：FP32 51.317 TFLOP/s，BF16 890.179 TFLOP/s。手写 FP32 最佳 v06 达到 66.7%；手写/CuTe BF16 最佳 v05 达到 74.3%；CUTLASS Builder 实例化并调参后的 BF16 v08 达到 89.4%。后两者必须分开陈述，v08 不是完全手写 kernel。所有比值都是相对当前库基线的工程参考，不是硬件理论峰值利用率。
 
 ## 8. 重建图表
 
@@ -147,12 +150,12 @@ python3 scripts/collect_results.py
 - 只固定了 8192³ 峰值 shape，尚未证明 skinny/LLM shape 泛化；
 - v04/v05 的高性能路径要求 tile 对齐，边界 predicate 尚未进入主循环；
 - 输出固定 BF16、`beta=0`，未评估 FP32 output 或 fused epilogue；
-- NCU replay 会扰动程序内部多次计时，报告的性能使用独立 CUDA event run，NCU 只用于单 launch 指标；
+- NCU replay 会扰动程序内部多次计时，报告的性能使用独立 CUDA event run，NCU 只用于单 launch 指标；历史 FP32/v01–v06 与 BF16/v01–v03 记录为逐 launch median，BF16/v04–v08 和库基线记录为批量 launch mean，canonical CSV 用 `timing_statistic` 明示；
 - 后续优先级：多 shape autotune、cluster shape/tile shape 搜索、边界路径、epilogue fusion、稳定时钟与多轮统计。
 
 完整结论见 `reports/FINAL_REPORT.md`，网络资料筛选见 `reports/RESEARCH.md`。
 
-最终小 shape 动态回归（14 个自写版本 + 4 个库组合）：
+最终小 shape 动态回归（14 个教学版本，其中 v07/v08 为 CUTLASS Builder kernel；另含 4 个库组合）：
 
 ```bash
 ./scripts/final_audit.sh

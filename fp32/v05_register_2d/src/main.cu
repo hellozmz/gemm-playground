@@ -1,3 +1,6 @@
+// 教学目标：二维 register tile + float4 向量化搬运。
+// 技巧：每线程维护一个小型 C 子矩阵，提高 A/B 寄存器复用；float4 只在地址和
+// 维度满足 16-byte 对齐时走快路径，边界必须回退到标量访问，不能牺牲正确性。
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 

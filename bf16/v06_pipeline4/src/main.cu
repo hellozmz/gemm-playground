@@ -1,4 +1,10 @@
 /***************************************************************************************************
+ * 中文导读：只把 v05 的 TMA/WGMMA pipeline 从 3 stage 加深到 4 stage。
+ * 这是刻意保留的负优化：更深流水增加 SMEM 占用，可能减少每个 SM 的驻留 CTA，
+ * 导致延迟隐藏能力下降。教学重点是用 NCU 验证资源压力，而不是假设 stage 越多越快。
+ **************************************************************************************************/
+
+/***************************************************************************************************
  * Copyright (c) 2024 - 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
@@ -557,9 +563,10 @@ int main(int argc, char** argv)
   }
   double cute_time = timer.seconds() / timing_iterations;
   CUTE_CHECK_LAST();
+  bool validation_ran = m <= 512 && n <= 512 && k <= 512 && transA == 'N' && transB == 'T';
   bool correct = true;
   double max_abs = 0.0;
-  if (m <= 512 && n <= 512 && k <= 512 && transA == 'N' && transB == 'T') {
+  if (validation_ran) {
     for (int j = 0; j < n; ++j) {
       for (int i = 0; i < m; ++i) {
         float ref = 0.0f;
@@ -570,9 +577,10 @@ int main(int argc, char** argv)
       }
     }
   }
-  printf("version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization\n");
+  char const* validation = validation_ran ? (correct ? "true" : "false") : "not_checked";
+  printf("version,track,dtype,m,n,k,avg_ms,tflops,validation,max_abs,optimization\n");
   printf("v06_pipeline4,bf16,bf16,%d,%d,%d,%.6f,%.6f,%s,%.9g,wgmma_tma_4stage\n",
-         m,n,k,cute_time*1000,gflops/cute_time/1000.0,correct?"true":"false",max_abs);
+         m,n,k,cute_time*1000,gflops/cute_time/1000.0,validation,validation_ran?max_abs:NAN);
   if (!correct) return 3;
 
 #else
