@@ -3,6 +3,10 @@
  * Hopper TMA ping-pong warp-specialized kernel。producer warp 负责搬运，两个 consumer
  * warpgroup 交替执行 WGMMA，persistent scheduler 持续领取 CTA tile。
  * 它同时更换 mainloop、epilogue 与调度器，不能把相对 v06 的全部提升归因于单一技巧。
+ *
+ * 函数地图：Options 解析参数并计算 FLOP；initialize_block/initialize 分配并填数据；
+ * args_from_options 组装 kernel 参数和 scheduler；verify 跑 CUTLASS device reference；
+ * run 完成 can_implement→workspace→warmup→验证→计时；main 检查 SM90 后调用 run。
  **************************************************************************************************/
 
 /***************************************************************************************************
@@ -95,9 +99,12 @@ using namespace cute;
 /// GEMM kernel configurations
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
+// 下面不是 kernel 函数体，而是用 C++ type system“声明想要的 kernel”。Builder 根据
+// dtype/layout/alignment/tile/schedule 在编译期生成具体的 TMA/WGMMA 实现。
 // A matrix configuration
 using         ElementA    = cutlass::bfloat16_t;                            // BF16 A
 using         LayoutA     = cutlass::layout::RowMajor;                      // Layout type for A matrix operand
+// 128 bits / 16-bit BF16 = 8 elements，即每次访问要求 16-byte 对齐。
 constexpr int AlignmentA  = 128 / cutlass::sizeof_bits<ElementA>::value;    // Memory access granularity/alignment of A matrix in units of elements (up to 16 bytes)
 
 // B matrix configuration
@@ -114,11 +121,14 @@ constexpr int AlignmentC  = 128 / cutlass::sizeof_bits<ElementC>::value;    // M
 using ElementAccumulator  = float;                                          // Element type for internal accumulation
 using ArchTag             = cutlass::arch::Sm90;                            // Tag indicating the minimum SM that supports the intended feature
 using OperatorClass       = cutlass::arch::OpClassTensorOp;                 // Operator class tag
+// TileShape 是单 CTA 的 M/N/K 工作量；ClusterShape=2×1×1 表示两个 CTA 组成 cluster，
+// 为 TMA multicast/协作调度提供拓扑（具体是否 multicast 由生成的 collective 决定）。
 using TileShape           = Shape<_128,_128,_64>;                           // Match v05 CTA tile
 using ClusterShape        = Shape<_2,_1,_1>;                                // Match v05 cluster
 using StageCountType = cutlass::gemm::collective::StageCountAuto;           // Stage count maximized based on the tile size
 using KernelSchedule = cutlass::gemm::collective::KernelScheduleAuto;       // Kernel to launch based on the default setting in the Collective Builder
 
+// Epilogue 把 FP32 accumulator 应用 alpha/beta 后转换为 BF16 D，并用 TMA 风格写回。
 using CollectiveEpilogue = typename cutlass::epilogue::collective::CollectiveBuilder<
     cutlass::arch::Sm90, cutlass::arch::OpClassTensorOp,
     TileShape, ClusterShape,
@@ -129,6 +139,8 @@ using CollectiveEpilogue = typename cutlass::epilogue::collective::CollectiveBui
     cutlass::epilogue::TmaWarpSpecialized
   >::CollectiveOp;
 
+// Mainloop Builder 选择 Hopper ping-pong warp specialization。StageCountAutoCarveout 会先
+// 为 epilogue 预留 SMEM，再用剩余容量决定 mainloop stage 数，避免手算后超限。
 using CollectiveMainloop = typename cutlass::gemm::collective::CollectiveBuilder<
     ArchTag, OperatorClass,
     ElementA, LayoutA, AlignmentA,
@@ -140,6 +152,7 @@ using CollectiveMainloop = typename cutlass::gemm::collective::CollectiveBuilder
     cutlass::gemm::KernelTmaWarpSpecializedPingpong
   >::CollectiveOp;
 
+// GemmUniversal 把 mainloop 与 epilogue 组合成 device kernel；Adapter 提供 host 可调用接口。
 using GemmKernel = cutlass::gemm::kernel::GemmUniversal<
     Shape<int,int,int>, // Indicates ProblemShape
     CollectiveMainloop,
@@ -148,6 +161,7 @@ using GemmKernel = cutlass::gemm::kernel::GemmUniversal<
 
 using Gemm = cutlass::gemm::device::GemmUniversalAdapter<GemmKernel>;
 
+// 这是简单、可信、运行在 GPU 的 reference，不参与被测 kernel 的计时。
 // Reference device GEMM implementation type
 using DeviceGemmReference = cutlass::reference::device::Gemm<
   ElementA,
@@ -209,6 +223,8 @@ struct Options {
     swizzle(1)
   { }
 
+  // CUTLASS CommandLine 支持 --key=value；raster 控制 tile 遍历主方向，swizzle 控制
+  // 邻近 CTA 的重排尺度，两者只改变调度/局部性，不改变数学结果。
   // Parses the command line
   void parse(int argc, char const **args) {
     cutlass::CommandLine cmd(argc, args);
@@ -320,13 +336,14 @@ bool initialize_block(
     scope_min = Element(-8);
   }
 
+  // 直接在 device allocation 中填伪随机数；不同 seed 让 A/B/C 可复现且彼此不同。
   cutlass::reference::device::BlockFillRandomUniform(
     block.get(), block.size(), seed, scope_max, scope_min, 0);
 
   return true;
 }
 
-/// Initialize operands to be used in the GEMM and reference GEMM
+/// 根据 layout 类型推导 packed stride，分配 A/B/C/D/reference D 并初始化输入。
 void initialize(const Options &options) {
 
   stride_A = cutlass::make_cute_packed_stride(StrideA{}, {options.m, options.k, 1});
@@ -345,7 +362,7 @@ void initialize(const Options &options) {
   initialize_block(block_C, seed + 2021);
 }
 
-/// Populates a Gemm::Arguments structure from the given commandline options
+/// 把裸 device pointer、stride、alpha/beta、shape 和硬件信息打包成 Adapter 的 Arguments。
 typename Gemm::Arguments args_from_options(const Options &options)
 {
   // Change device_id to another value if you are running on a machine with multiple GPUs and wish
@@ -361,6 +378,8 @@ typename Gemm::Arguments args_from_options(const Options &options)
     kernel_hw_info
   };
 
+  // persistent scheduler 不预先固定“一 CTA 对一 tile”；驻留 CTA 完成后继续领取 tile，
+  // 减少 launch wave 尾部浪费。这里两个字段控制领取顺序和空间局部性。
   arguments.scheduler.raster_order = options.raster;
   // The tile scheduler will swizzle up to 8 and with the nearest multiple of 2 (i.e., 1, 2, 4, and 8) 
   arguments.scheduler.max_swizzle_size = options.swizzle;
@@ -368,6 +387,8 @@ typename Gemm::Arguments args_from_options(const Options &options)
   return arguments;
 }
 
+// 运行独立的 CUTLASS reference GEMM，并在 device 上逐元素精确比较 BF16 output。
+// 仅教学小 shape 调用，避免慢 reference 污染 8192³ 性能与 NCU kernel selection。
 bool verify(const Options &options) {
   cutlass::TensorRef ref_A(block_A.get(), Gemm::LayoutA::packed({options.m, options.k}));
   cutlass::TensorRef ref_B(block_B.get(), Gemm::LayoutB::packed({options.k, options.n}));
@@ -419,6 +440,7 @@ int run(Options &options)
   cutlass::device_memory::allocation<uint8_t> workspace(workspace_size);
 
   // Check if the problem size is supported or not
+  // can_implement 会检查 alignment、shape、架构等先决条件；失败必须停止而非继续计时。
   CUTLASS_CHECK(gemm.can_implement(arguments));
 
   // Initialize CUTLASS kernel with arguments and workspace pointer
@@ -442,6 +464,7 @@ int run(Options &options)
   // Run profiling loop
   if (options.iterations > 0)
   {
+    // 这里 event 包住整个 iterations 批次，最后除以次数，所以字段是 mean 而非 median。
     GpuTimer timer;
     timer.start();
     for (int iter = 0; iter < options.iterations; ++iter) {

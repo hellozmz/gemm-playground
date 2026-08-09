@@ -1,6 +1,7 @@
 // 教学目标：用 cp.async 风格的异步拷贝和双缓冲覆盖 K-loop 的数据搬运延迟。
 // 技巧：stage 0 计算时预取 stage 1，随后交换读写缓冲；commit/wait 与
 // __syncthreads() 的顺序是正确性的关键。异步流水会增加 SMEM/寄存器压力。
+// 基础机制见 v01–v05；本文件只重点解释 device helper、cp.async 与 ping-pong stage。
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 #include <cuda_pipeline.h>
@@ -38,14 +39,19 @@ __global__ void init_data(float* p,size_t count,int salt){
   if(i<count) p[i]=float(int((i*17+salt*13)%31)-15)/16.0f;
 }
 
+// __device__ 表示只能由 GPU 代码调用，不能直接从 CPU 启动；__forceinline__ 要求编译器
+// 尽量把函数体嵌入调用点，消除这个 K-loop 热路径上的函数调用开销。
+// load_stage 负责把一个 K tile 放入指定的 ping-pong SMEM stage，不负责计算。
 __device__ __forceinline__ void load_stage(float As[2][64][16],float Bs[2][16][64],int stage,const float* A,const float* B,int M,int N,int K,int k0){
   int tid=threadIdx.y*16+threadIdx.x;
   int ar=tid/4,ak4=(tid%4)*4,br=tid/16,bc4=(tid%16)*4;
   int gm=blockIdx.y*64+ar,gk=k0+ak4,gkb=k0+br,gn=blockIdx.x*64+bc4;
+  // __pipeline_memcpy_async 请求 global→shared 的 16-byte 异步复制；发出后线程可继续工作。
   if((K&3)==0 && gm<M && gk+3<K) __pipeline_memcpy_async(&As[stage][ar][ak4],&A[size_t(gm)*K+gk],16);
   else for(int q=0;q<4;q++) As[stage][ar][ak4+q]=(gm<M && gk+q<K)?A[size_t(gm)*K+gk+q]:0.0f;
   if((N&3)==0 && gkb<K && gn+3<N) __pipeline_memcpy_async(&Bs[stage][br][bc4],&B[size_t(gkb)*N+gn],16);
   else for(int q=0;q<4;q++) Bs[stage][br][bc4+q]=(gkb<K && gn+q<N)?B[size_t(gkb)*N+gn+q]:0.0f;
+  // 把此前发出的异步 copy 提交为一个可等待的批次。
   __pipeline_commit();
 }
 
@@ -55,11 +61,14 @@ __global__ void gemm_fp32_v06(const float* A,const float* B,float* C,int M,int N
   int n0=blockIdx.x*64+threadIdx.x*4;
   int m0=blockIdx.y*64+threadIdx.y*4;
   float acc[4][4]={{0.0f}};
+  // Prologue：先填 stage 0，否则第一次计算没有可消费的数据。
   load_stage(As,Bs,0,A,B,M,N,K,0);
+  // wait_prior(0) 等到所有已提交批次完成；随后 block barrier 确保整个 CTA 都可见。
   __pipeline_wait_prior(0); __syncthreads();
   int stage=0;
   for(int k0=0;k0<K;k0+=16){
     bool has_next=k0+16<K;
+    // 当前 stage 计算前，先向另一个 stage 发出下一 tile 的复制，实现 copy/compute overlap。
     if(has_next) load_stage(As,Bs,stage^1,A,B,M,N,K,k0+16);
     #pragma unroll
     for(int k=0;k<16;k++){
@@ -75,6 +84,7 @@ __global__ void gemm_fp32_v06(const float* A,const float* B,float* C,int M,int N
       }
     }
     __syncthreads();
+    // 消费完当前 tile 后等待下一 tile，就绪后翻转 0↔1；不能提前覆盖仍在使用的 stage。
     if(has_next){__pipeline_wait_prior(0);__syncthreads();stage^=1;}
   }
   #pragma unroll

@@ -4,6 +4,14 @@
  * 与计算重叠。fence/commit/wait 是 WGMMA 生命周期的一部分，不能当成普通同步删掉。
  * 本文件基于 CuTe 原语手工组织 mainloop，和 v03 相比同时改变 tile/layout/pipeline，
  * 因而性能跃升不能全部归因于一条 WGMMA 指令。
+ *
+ * 函数地图：
+ * - SharedStorage：描述一个 CTA 的多级 A/B shared-memory 缓冲区；
+ * - gemm_device：真正运行在 GPU 上的 WGMMA/cp.async 主循环；
+ * - gemm_nt / gemm_tn：host 端按矩阵布局构造 CuTe layout、copy atom 和 WGMMA atom；
+ * - gemm：根据 transA/transB 分派到受支持的布局；
+ * - main：准备数据、调用一次 correctness、批量计时并输出 CSV。
+ * 通用 CUDA 语义见 fp32/v01；WMMA 基础见 bf16/v03，本文件只详解首次出现的 CuTe/WGMMA。
  **************************************************************************************************/
 
 /***************************************************************************************************
@@ -54,6 +62,8 @@
 
 using namespace cute;
 
+// 模板参数让编译器在编译期知道 dtype/layout/stage 数；cosize_v 计算 layout 覆盖的
+// 实际存储元素数（包含 swizzle 可能带来的地址映射），128-byte 对齐满足 WGMMA 要求。
 template <class ElementA,
           class ElementB,
           class SmemLayoutA,  // (M,K,P)
@@ -64,12 +74,15 @@ struct SharedStorage
   alignas(128) cute::ArrayEngine<ElementB, cosize_v<SmemLayoutB>> B;
 };
 
+// GPU kernel 的每个 CTA 计算一个 128×128 C tile，并沿 K 分块循环。
+// static 只限制本翻译单元中的符号可见性；__global__ 仍表示 host 启动的 device kernel。
 template <class ProblemShape, class CtaTiler,
           class TA, class AStride, class ASmemLayout, class TiledCopyA,
           class TB, class BStride, class BSmemLayout, class TiledCopyB,
           class TC, class CStride, class TiledMma,
           class Alpha, class Beta>
 __global__ static
+// __launch_bounds__ 向编译器声明预期 block 线程数，帮助寄存器分配并检查错误 launch。
 __launch_bounds__(decltype(size(TiledMma{}))::value)
 void
 gemm_device(ProblemShape shape_MNK, CtaTiler cta_tiler,
@@ -78,6 +91,7 @@ gemm_device(ProblemShape shape_MNK, CtaTiler cta_tiler,
             TC      * C, CStride dC, TiledMma mma,
             Alpha alpha, Beta beta)
 {
+  // 这些 static assert 在编译期验证 shape/layout/线程数契约，错误配置不会拖到运行期。
   // Preconditions
   CUTE_STATIC_ASSERT_V(rank(shape_MNK) == Int<3>{});                   // (M, N, K)
   CUTE_STATIC_ASSERT_V(rank(cta_tiler) == Int<3>{});                   // (BLK_M, BLK_N, BLK_K)
@@ -102,17 +116,20 @@ gemm_device(ProblemShape shape_MNK, CtaTiler cta_tiler,
   //
 
   // Represent the full tensors
+  // CuTe Tensor 是“pointer + shape + stride”的零拷贝视图；make_tensor 不分配或搬数据。
   Tensor mA = make_tensor(make_gmem_ptr(A), select<0,2>(shape_MNK), dA); // (M,K)
   Tensor mB = make_tensor(make_gmem_ptr(B), select<1,2>(shape_MNK), dB); // (N,K)
   Tensor mC = make_tensor(make_gmem_ptr(C), select<0,1>(shape_MNK), dC); // (M,N)
 
   // Get the appropriate blocks for this thread block
+  // local_tile 根据 blockIdx 取得本 CTA 的逻辑窗口；下划线保留完整 K-tile 序列。
   auto cta_coord = make_coord(blockIdx.x, blockIdx.y, _);              // (m,n,k)
   Tensor gA = local_tile(mA, cta_tiler, cta_coord, Step<_1, X,_1>{});  // (BLK_M,BLK_K,k)
   Tensor gB = local_tile(mB, cta_tiler, cta_coord, Step< X,_1,_1>{});  // (BLK_N,BLK_K,k)
   Tensor gC = local_tile(mC, cta_tiler, cta_coord, Step<_1,_1, X>{});  // (BLK_M,BLK_N)
 
   // Shared memory tensors
+  // extern __shared__ 是 launch 时指定字节数的动态 SMEM；随后映射成强类型 SharedStorage。
   extern __shared__ char shared_memory[];
   using SharedStorage = SharedStorage<TA, TB, ASmemLayout, BSmemLayout>;
   SharedStorage& smem = *reinterpret_cast<SharedStorage*>(shared_memory);
@@ -123,6 +140,7 @@ gemm_device(ProblemShape shape_MNK, CtaTiler cta_tiler,
   // Partition the copying of A and B tiles across the threads
   //
 
+  // get_slice/partition_S/partition_D 决定“本线程负责哪些源/目标元素”，避免手写 lane 映射。
   ThrCopy thr_copy_a = copy_a.get_slice(threadIdx.x);
   Tensor tAgA = thr_copy_a.partition_S(gA);                            // (CPY,CPY_M,CPY_K,k)
   Tensor sA_ = as_position_independent_swizzle_tensor(sA);
@@ -163,6 +181,7 @@ gemm_device(ProblemShape shape_MNK, CtaTiler cta_tiler,
   // Define A/B partitioning and C accumulators
   //
 
+  // 同理，ThrMMA 给每个 lane 一个 WGMMA 视图；tCrC 是分布在 warpgroup 寄存器中的 FP32 累加器。
   ThrMMA thr_mma = mma.get_slice(threadIdx.x);
   Tensor tCsA = thr_mma.partition_A(sA);                               // (MMA,MMA_M,MMA_K,PIPE)
   Tensor tCsB = thr_mma.partition_B(sB);                               // (MMA,MMA_N,MMA_K,PIPE)
@@ -231,6 +250,7 @@ gemm_device(ProblemShape shape_MNK, CtaTiler cta_tiler,
   {
     copy(copy_a, tAgA(_,_,_,k), tAsA(_,_,_,k));
     copy(copy_b, tBgB(_,_,_,k), tBsB(_,_,_,k));
+    // fence 把此前 copy 组成一个 cp.async group；它不等同于“数据已经可读”。
     cp_async_fence();
   }
 
@@ -271,8 +291,11 @@ gemm_device(ProblemShape shape_MNK, CtaTiler cta_tiler,
     //
 
     // Wait on all cp.async -- optimize by pipelining to overlap GMEM reads
+    // wait<0> 等到所有未完成 copy group 结束，保证当前 SMEM stage 可被 WGMMA 消费。
     cp_async_wait<0>();
 
+    // WGMMA 是 128-thread warpgroup 异步操作。arrive/fence 声明操作数就绪和寄存器依赖；
+    // cute::gemm 发出 wgmma.mma_async；commit_batch 提交一批；wait<0> 等到全部 MMA 完成。
     warpgroup_fence_operand(tCrC);
     warpgroup_arrive();
     // (V,M,K) x (V,N,K) => (V,M,N)
@@ -305,7 +328,10 @@ gemm_device(ProblemShape shape_MNK, CtaTiler cta_tiler,
   }
 }
 
+// Host 端 NT 配置器：A 按 N（不转置）解释，B 使用等价的转置物理表达。
+// 它只构造编译期/运行期描述符并 launch gemm_device，自身不执行矩阵乘法。
 // Setup params for a NT GEMM
+// TN 是另一种受支持的物理布局配置，作用与 gemm_nt 相同但 stride/layout 不同。
 template <class TA, class TB, class TC,
           class Alpha, class Beta>
 void
@@ -398,6 +424,8 @@ gemm_nt(int m, int n, int k,
 }
 
 // Setup params for a TN GEMM
+// Host 端 TN 配置器：作用与 gemm_nt 相同，但 A/B 的 stride、SMEM layout 和
+// WGMMA major mode 都按 K-major 重新配置。
 template <class TA, class TB, class TC,
           class Alpha, class Beta>
 void
@@ -491,6 +519,7 @@ gemm_tn(int m, int n, int k,
   }
 }
 
+// 小型 dispatcher：只接受本示例实现过的 NT/TN 组合，防止错误 layout 静默算错。
 template <class TA, class TB, class TC,
           class Alpha, class Beta>
 void
@@ -512,6 +541,8 @@ gemm(char transA, char transB, int m, int n, int k,
 }
 
 
+// 测试驱动。v04–v06 继承自 CuTe 示例，位置参数依次为 m n k transA transB。
+// 小于等于 512³ 才运行 CPU 三重循环 reference；8192³ 只测性能并输出 not_checked。
 int main(int argc, char** argv)
 {
   cudaDeviceProp props;

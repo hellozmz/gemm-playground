@@ -1,6 +1,8 @@
 // 教学目标：仍然是一线程一个输出，但重新安排 row/col 与 threadIdx 的映射。
 // 技巧：让一个 warp 的相邻线程访问连续的 B 和 C 元素，形成 coalesced transaction。
 // 本版故意不引入 SMEM，以便把“线程映射”收益与“数据复用”收益分开观察。
+// 参数解析、__global__、launch syntax、fmaf、边界 guard、event 计时和 cuBLAS
+// reference 的基础解释见 fp32/v01_naive；本文件只重点解释新增的线程映射。
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 
@@ -38,6 +40,8 @@ __global__ void init_data(float* p,size_t count,int salt){
 }
 
 __global__ void gemm_fp32_v02(const float* A,const float* B,float* C,int M,int N,int K){
+  // CUDA 把 threadIdx.x 连续的 32 个线程组成 warp。把 x 映射到 row-major 的连续列 n，
+  // 相邻 lane 会访问 B[k,n..n+31] 和 C[m,n..n+31] 的连续地址，硬件可合并事务。
   int n=blockIdx.x*blockDim.x+threadIdx.x;
   int m=blockIdx.y*blockDim.y+threadIdx.y;
   if(m<M && n<N){
@@ -48,6 +52,7 @@ __global__ void gemm_fp32_v02(const float* A,const float* B,float* C,int M,int N
 }
 
 float median_ms(const Options& o,const float* A,const float* BT,float* C){
+  // 因 x/y 映射已交换，grid.x 必须覆盖 N、grid.y 必须覆盖 M；非方阵可揭露写反问题。
   dim3 block(16,16),grid((o.n+15)/16,(o.m+15)/16);
   for(int i=0;i<o.warmup;i++) gemm_fp32_v02<<<grid,block>>>(A,BT,C,o.m,o.n,o.k);
   CUDA_CHECK(cudaDeviceSynchronize());

@@ -2,6 +2,8 @@
 
 本教程在 `h200_0471` 的 `zmz_dev_v2` 容器中实测，固定主 shape 为 `M=N=K=8192`。FP32 与 BF16 分成两条独立路线；每个版本有独立目录、源码、README、构建/运行/NCU 脚本、Git commit 和 profiled tag。
 
+第一次阅读源码请严格按版本顺序，并配合 [`CODE_READING_GUIDE.md`](CODE_READING_GUIDE.md)：首次出现的 CUDA/CuTe/CUTLASS 概念在对应 `main.cu` 中详细解释，后续版本只注释新增优化，避免重复内容掩盖版本差异。
+
 ## 1. 为什么固定 8192³
 
 一次 `M=N=K=8192` 的稠密 GEMM 包含约 `2MNK=1.10×10^12` 次浮点运算，即 1.10 TFLOP 的**计算量**（不是 TFLOP/s 性能）。矩阵维度同时满足 16/64/128 对齐，CTA 数量足以覆盖本机 H200 SXM 的 132 个已启用 SM，kernel 时间又足够长，能降低 launch overhead 和 event 量化误差。它适合展示峰值路线，但不代表小 M、skinny GEMM 或 LLM 全部 shape；这是本教程明确的范围边界。

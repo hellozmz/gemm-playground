@@ -1,6 +1,7 @@
 // 教学目标：用 shared memory 对 A/B 做分块。
 // 技巧：CTA 协作把 global-memory tile 搬入 SMEM，同一 tile 被多个线程重复消费；
 // 每轮 K tile 前后必须同步，边界元素写 0，保证非整齐 shape 也正确。
+// 重复的 host 驱动、fmaf、边界 launch 与 reference 解释见 v01；线程合并映射见 v02。
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 
@@ -38,19 +39,26 @@ __global__ void init_data(float* p,size_t count,int salt){
 }
 
 __global__ void gemm_fp32_v03(const float* A,const float* B,float* C,int M,int N,int K){
+  // __shared__ 分配“每个 CTA 一份”的片上 SRAM；同一 block 的 256 个线程可共享，
+  // 不同 block 互不可见。两个 16×16 tile 把每个 global 元素复用约 16 次。
   __shared__ float As[16][16];
   __shared__ float Bs[16][16];
   int n=blockIdx.x*blockDim.x+threadIdx.x;
   int m=blockIdx.y*blockDim.y+threadIdx.y;
   float acc=0.0f;
+  // K 维每轮推进 16。每个线程各搬 A、B 的一个元素，合起来填满两个 tile。
   for(int k0=0;k0<K;k0+=16){
     int ak=k0+threadIdx.x;
     int bk=k0+threadIdx.y;
+    // 越界位置补乘法单位元 0，而不是跳过线程：所有线程仍必须到达同步点。
     As[threadIdx.y][threadIdx.x]=(m<M && ak<K)?A[size_t(m)*K+ak]:0.0f;
     Bs[threadIdx.y][threadIdx.x]=(bk<K && n<N)?B[size_t(bk)*N+n]:0.0f;
+    // block barrier：等待所有线程完成 tile 写入，避免读取尚未写好的 SMEM。
     __syncthreads();
+    // 编译器展开固定 16 次循环，减少分支/计数开销并暴露指令级并行性。
     #pragma unroll
     for(int k=0;k<16;k++) acc=fmaf(As[threadIdx.y][k],Bs[k][threadIdx.x],acc);
+    // 在下一轮覆盖 As/Bs 前，必须确保所有线程已消费完当前 tile。
     __syncthreads();
   }
   if(m<M && n<N) C[size_t(m)*N+n]=acc;

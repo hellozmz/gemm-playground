@@ -1,6 +1,8 @@
 // 教学目标：BF16 输入/输出，但暂不使用 Tensor Core。
 // 每个乘数先转成 FP32，在 CUDA Core 上乘加，作为“换 dtype 但不换执行管线”的基线；
 // NCU 中 Tensor pipe 应为 0，这也是验证 profiler 指标解释是否正确的对照组。
+// CUDA 通用概念（__global__、线程索引、边界 guard、fmaf、event、cuBLAS reference）
+// 已在 fp32/v01_naive 首次详细解释；这里重点解释 BF16 的存储与计算语义。
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 #include <cuda_bf16.h>
@@ -33,6 +35,8 @@ Options parse(int argc,char** argv){
   return o;
 }
 
+// __nv_bfloat16 是 CUDA 的 BF16 标量类型：1 sign + 8 exponent + 7 fraction bits。
+// 它与 FP32 指数范围接近但精度更低；__float2bfloat16 显式执行舍入转换。
 __global__ void init_data(__nv_bfloat16* p,size_t count,int salt){
   size_t i=blockIdx.x*size_t(blockDim.x)+threadIdx.x;
   if(i<count) p[i]=__float2bfloat16(float(int((i*17+salt*13)%31)-15)/16.0f);
@@ -43,7 +47,10 @@ __global__ void gemm_bf16_v01(const __nv_bfloat16* A,const __nv_bfloat16* B,__nv
   int m=blockIdx.y*blockDim.y+threadIdx.y;
   if(m<M && n<N){
     float acc=0.0f;
+    // __bfloat162float 把两个输入扩展到 FP32，再由普通 CUDA Core fmaf 累加。
+    // 因此本版“数据是 BF16”但“没有发出 Tensor Core MMA 指令”。
     for(int k=0;k<K;k++) acc=fmaf(__bfloat162float(A[size_t(m)*K+k]),__bfloat162float(B[size_t(k)*N+n]),acc);
+    // 数值合同要求 BF16 output；FP32 accumulator 只在最后一次窄化，减少累计误差。
     C[size_t(m)*N+n]=__float2bfloat16(acc);
   }
 }
@@ -64,6 +71,8 @@ float median_ms(const Options& o,const __nv_bfloat16* A,const __nv_bfloat16* BT,
 
 void cublas_ref(cublasHandle_t h,const Options& o,const __nv_bfloat16* A,const __nv_bfloat16* BT,__nv_bfloat16* C){
   float alpha=1.0f,beta=0.0f;
+  // CUDA_R_16BF 描述 A/B/C 存储类型；CUBLAS_COMPUTE_32F 描述内部 accumulator；
+  // CUBLAS_GEMM_DEFAULT_TENSOR_OP 允许库为 BF16 选择 Tensor Core，但这里只把结果当 reference。
   CUBLAS_CHECK(cublasGemmEx(h,CUBLAS_OP_N,CUBLAS_OP_N,o.n,o.m,o.k,&alpha,BT,CUDA_R_16BF,o.n,A,CUDA_R_16BF,o.k,&beta,C,CUDA_R_16BF,o.n,CUBLAS_COMPUTE_32F,CUBLAS_GEMM_DEFAULT_TENSOR_OP));
 }
 

@@ -1,6 +1,7 @@
 // 教学目标：为 BF16 CUDA-Core 路线加入 SMEM tiling。
 // 技巧与 FP32 v03 相同：CTA 合作加载、片上复用、边界补零；仍不使用 Tensor Core，
 // 便于证明仅靠缓存复用无法接近 Hopper 的 BF16 Tensor 峰值。
+// 通用 CUDA 与 BF16 转换解释见 fp32/v01 和 bf16/v01；本版新增点只有 BF16 SMEM tile。
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 #include <cuda_bf16.h>
@@ -39,6 +40,7 @@ __global__ void init_data(__nv_bfloat16* p,size_t count,int salt){
 }
 
 __global__ void gemm_bf16_v02(const __nv_bfloat16* A,const __nv_bfloat16* B,__nv_bfloat16* C,int M,int N,int K){
+  // SMEM 中仍存 BF16，使两个 16×16 tile 只占 1024 bytes；读取后转 FP32 做 fmaf。
   __shared__ __nv_bfloat16 As[16][16];
   __shared__ __nv_bfloat16 Bs[16][16];
   int n=blockIdx.x*blockDim.x+threadIdx.x;
@@ -48,6 +50,7 @@ __global__ void gemm_bf16_v02(const __nv_bfloat16* A,const __nv_bfloat16* B,__nv
     int ak=k0+threadIdx.x,bk=k0+threadIdx.y;
     As[threadIdx.y][threadIdx.x]=(m<M&&ak<K)?A[size_t(m)*K+ak]:__float2bfloat16(0.0f);
     Bs[threadIdx.y][threadIdx.x]=(bk<K&&n<N)?B[size_t(bk)*N+n]:__float2bfloat16(0.0f);
+    // 所有线程必须无条件到达 barrier；所以边界线程写 0，而不是提前 return。
     __syncthreads();
     #pragma unroll
     for(int k=0;k<16;k++) acc=fmaf(__bfloat162float(As[threadIdx.y][k]),__bfloat162float(Bs[k][threadIdx.x]),acc);

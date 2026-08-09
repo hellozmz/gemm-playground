@@ -2,6 +2,9 @@
  * 中文导读：只把 v05 的 TMA/WGMMA pipeline 从 3 stage 加深到 4 stage。
  * 这是刻意保留的负优化：更深流水增加 SMEM 占用，可能减少每个 SM 的驻留 CTA，
  * 导致延迟隐藏能力下降。教学重点是用 NCU 验证资源压力，而不是假设 stage 越多越快。
+ * 函数与 v05 完全同构：SharedStorage→gemm_device→gemm_nt/gemm_tn→gemm→main；
+ * TMA descriptor、transaction barrier、PipelineState 和 WGMMA 的首次解释均见 v05。
+ * 本文件应重点搜索 `bP = Int<4>`，并和 v05 的 `Int<3>` 做受控对照。
  **************************************************************************************************/
 
 /***************************************************************************************************
@@ -62,6 +65,7 @@ template <class ElementA,
           class SmemLayoutB>  // (N,K,P)
 struct SharedStorage
 {
+  // A/B 数组的第三维就是 stage 数；从 3 改为 4 会按比例增加 operand SMEM。
   alignas(128) cute::ArrayEngine<ElementA, cosize_v<SmemLayoutA>> A;
   alignas(128) cute::ArrayEngine<ElementB, cosize_v<SmemLayoutB>> B;
 
@@ -299,6 +303,8 @@ gemm_nt(int m, int n, int k,
   auto bN = Int<128>{};
   auto bK = Int< 64>{};
   auto cta_tiler = make_shape(bM, bN, bK);                   // (BLK_M, BLK_N, BLK_K)
+  // 这是本版唯一有意的主要变量：多保留一个未来 K tile，希望增加预取距离；
+  // 代价是每 CTA SMEM 约从 99 KiB 增到 132 KiB，H200 上驻留度反而下降。
   auto bP = Int<  4>{};  // Four-stage TMA/WGMMA pipeline
 
   // Define the smem layouts (static)

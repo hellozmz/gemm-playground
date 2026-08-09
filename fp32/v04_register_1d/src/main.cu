@@ -1,6 +1,7 @@
 // 教学目标：在 SMEM tile 之上加入一维 register blocking。
 // 技巧：一个线程计算多个相邻输出，把读取到寄存器的 A/B 值复用多次，
 // 用更高 ILP 换取更多寄存器；不要只用 occupancy 高低判断是否更快。
+// 基础机制见 v01–v03；本文件重点解释“一线程多输出”和 register reuse。
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 
@@ -38,10 +39,12 @@ __global__ void init_data(float* p,size_t count,int salt){
 }
 
 __global__ void gemm_fp32_v04(const float* A,const float* B,float* C,int M,int N,int K){
+  // CTA 输出 64 行×16 列；每线程沿 M 方向负责 4 个 C 元素。
   __shared__ float As[64][16];
   __shared__ float Bs[16][16];
   int n=blockIdx.x*blockDim.x+threadIdx.x;
   int m0=blockIdx.y*64+threadIdx.y*4;
+  // acc 是 thread-local 数组，编译器通常把它放入寄存器；四个独立累加链提高 ILP。
   float acc[4]={0.0f,0.0f,0.0f,0.0f};
   for(int k0=0;k0<K;k0+=16){
     int ak=k0+threadIdx.x;
@@ -55,6 +58,7 @@ __global__ void gemm_fp32_v04(const float* A,const float* B,float* C,int M,int N
     __syncthreads();
     #pragma unroll
     for(int k=0;k<16;k++){
+      // B 值只读一次到寄存器 b，随后给该线程负责的 4 行复用。
       float b=Bs[k][threadIdx.x];
       #pragma unroll
       for(int i=0;i<4;i++) acc[i]=fmaf(As[threadIdx.y*4+i][k],b,acc[i]);

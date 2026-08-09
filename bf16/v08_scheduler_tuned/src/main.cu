@@ -2,6 +2,8 @@
  * 中文导读：计算 kernel 与 v07 相同，只调 persistent tile scheduler 的 raster order
  * 和最大 swizzle。它们不改变 FLOP 数，却会改变 CTA 遍历顺序、L2 局部性和 SM 分工。
  * 正方形 GEMM 也不能假设 M/N raster 等价；必须 sweep 后保留完整原始数据。
+ * Builder 类型、函数地图、reference 与批量 mean 计时均与 v07 相同，详解见 v07；
+ * 阅读本文件应重点看 Options::parse、args_from_options 和最终固定的 N/2 参数。
  **************************************************************************************************/
 
 /***************************************************************************************************
@@ -94,6 +96,7 @@ using namespace cute;
 /// GEMM kernel configurations
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
+// 以下 kernel 配置故意与 v07 完全一致，保证 sweep 时只改变运行时 scheduler 参数。
 // A matrix configuration
 using         ElementA    = cutlass::bfloat16_t;                            // BF16 A
 using         LayoutA     = cutlass::layout::RowMajor;                      // Layout type for A matrix operand
@@ -360,6 +363,8 @@ typename Gemm::Arguments args_from_options(const Options &options)
     kernel_hw_info
   };
 
+  // raster_order 决定优先沿 M 还是 N 发放 tile；max_swizzle_size 把邻近 tile 分组重排。
+  // 这可能改变 B/A tile 在 L2 中的再利用，也可能改变最后一个调度 wave 的负载均衡。
   arguments.scheduler.raster_order = options.raster;
   // The tile scheduler will swizzle up to 8 and with the nearest multiple of 2 (i.e., 1, 2, 4, and 8) 
   arguments.scheduler.max_swizzle_size = options.swizzle;

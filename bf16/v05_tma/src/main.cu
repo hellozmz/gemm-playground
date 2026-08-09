@@ -3,6 +3,10 @@
  * TMA descriptor 在 host 侧描述张量布局，device 侧由少量线程发起整块搬运；
  * transaction barrier 既传递“数据已到达”状态，也携带本轮期望字节数。
  * 三阶段环形缓冲要同时维护 producer/consumer phase，复用 stage 前必须确认消费者结束。
+ *
+ * 函数地图沿用 v04：SharedStorage 保存 A/B stage 与两组 barrier；gemm_device 是 GPU
+ * TMA+WGMMA 主循环；gemm_nt/gemm_tn 在 host 创建 TMA descriptor 并 launch；gemm 分派
+ * layout；main 负责数据、CPU reference、计时和 CSV。重复 CuTe Tensor/WGMMA 概念见 v04。
  **************************************************************************************************/
 
 /***************************************************************************************************
@@ -66,6 +70,7 @@ struct SharedStorage
   alignas(128) cute::ArrayEngine<ElementA, cosize_v<SmemLayoutA>> A;
   alignas(128) cute::ArrayEngine<ElementB, cosize_v<SmemLayoutB>> B;
 
+  // 每个 pipeline stage 各有 producer barrier（TMA 写完）和 consumer barrier（MMA 读完）。
   uint64_t tma_barrier[size<2>(SmemLayoutA{})];
   uint64_t mma_barrier[size<2>(SmemLayoutA{})];
 };
@@ -79,6 +84,8 @@ __global__ static
 __launch_bounds__(decltype(size(TiledMma{}))::value)
 void
 gemm_device(ProblemShape shape_MNK, CtaTiler cta_tiler,
+            // CUTLASS_GRID_CONSTANT 让只读 descriptor 作为 grid 级参数高效传入，
+            // descriptor 已编码基址、shape、stride、tile 和 swizzle，device 不再逐元素算地址。
             TA const* A, CUTLASS_GRID_CONSTANT TmaA const tma_a,
             TB const* B, CUTLASS_GRID_CONSTANT TmaB const tma_b,
             TC      * C, CStride dC, TiledMma mma,
@@ -133,6 +140,7 @@ gemm_device(ProblemShape shape_MNK, CtaTiler cta_tiler,
   //   The tma_partition reorders and offsets mode-0 according to the tma_x atom and the multicast info.
   //
 
+  // tma_partition 返回 global 源 tile 与 shared 目标 stage 的配对视图；这里不使用 multicast。
   auto [tAgA, tAsA] = tma_partition(tma_a, Int<0>{}, Layout<_1>{},
                                     group_modes<0,2>(sA), group_modes<0,2>(gA));  // (TMA,k) and (TMA,PIPE)
 
@@ -140,6 +148,7 @@ gemm_device(ProblemShape shape_MNK, CtaTiler cta_tiler,
                                     group_modes<0,2>(sB), group_modes<0,2>(gB));  // (TMA,k) and (TMA,PIPE)
 
   // The TMA is responsible for copying everything in mode-0 of tAsA and tBsB
+  // barrier 只有在实际到达字节数达到 expect_tx 后才完成，因此必须精确计算 A+B tile 字节数。
   constexpr int tma_transaction_bytes = sizeof(make_tensor_like(tensor<0>(tAsA)))
                                       + sizeof(make_tensor_like(tensor<0>(tBsB)));
 
@@ -155,6 +164,8 @@ gemm_device(ProblemShape shape_MNK, CtaTiler cta_tiler,
   int k_tile = 0;
 
   // Initialize Barriers
+  // elect_one_sync 在 warp 中只选一个 lane；限制 warp0 的 elected lane 发 TMA，
+  // 避免 128 个线程重复发同一个整 tile 搬运。
   int warp_idx = cutlass::canonical_warp_idx_sync();
   int lane_predicate = cute::elect_one_sync();
   uint64_t* producer_mbar = smem.tma_barrier;
@@ -170,6 +181,7 @@ gemm_device(ProblemShape shape_MNK, CtaTiler cta_tiler,
     }
   }
   // Ensure barrier init is complete on all CTAs
+  // Hopper barrier 初始化后要执行 cluster 级同步，确保参与 CTA 在使用前都看到初始化结果。
   cluster_sync();
 
   // Start async loads for all pipes
@@ -179,6 +191,7 @@ gemm_device(ProblemShape shape_MNK, CtaTiler cta_tiler,
     if ((warp_idx == 0) && lane_predicate)
     {
       // Set expected Tx Bytes after each reset / init
+      // arrive_and_expect_tx 重置本 stage 的 producer phase 并登记期望字节；copy 发出异步 TMA。
       ProducerBarType::arrive_and_expect_tx(&producer_mbar[pipe], tma_transaction_bytes);
       copy(tma_a.with(producer_mbar[pipe]), tAgA(_,k_tile), tAsA(_,pipe));
       copy(tma_b.with(producer_mbar[pipe]), tBgB(_,k_tile), tBsB(_,pipe));
@@ -222,6 +235,8 @@ gemm_device(ProblemShape shape_MNK, CtaTiler cta_tiler,
 
   // A PipelineState is a circular pipe index [.index()] and a pipe phase [.phase()]
   //   that flips each cycle through K_PIPE_MAX.
+  // PipelineState 同时保存环形 index 和 phase bit。仅用 index 会在第二圈把“旧完成状态”
+  // 误认为新事务完成；phase 每绕一圈翻转，解决 barrier 重用的 ABA 问题。
   auto write_state = cutlass::PipelineState<K_PIPE_MAX>();             // TMA writes
   auto read_state  = cutlass::PipelineState<K_PIPE_MAX>();             // MMA  reads
 
@@ -230,6 +245,7 @@ gemm_device(ProblemShape shape_MNK, CtaTiler cta_tiler,
   {
     // Wait for Producer to complete
     int read_pipe = read_state.index();
+    // Consumer 先等 TMA 写完，再让 WGMMA 读取这个 SMEM stage。
     ProducerBarType::wait(&producer_mbar[read_pipe], read_state.phase());
 
     // MMAs to cover 1 K_TILE
@@ -241,6 +257,7 @@ gemm_device(ProblemShape shape_MNK, CtaTiler cta_tiler,
     warpgroup_wait<0>();
 
     // Notify that consumption is done
+    // WGMMA 完成后通知 producer：该 stage 可以被下一轮 TMA 安全覆盖。
     ConsumerBarType::arrive(&consumer_mbar[read_pipe]);
     ++read_state;
 
@@ -272,6 +289,7 @@ gemm_device(ProblemShape shape_MNK, CtaTiler cta_tiler,
   }
 }
 
+// Host 配置器与 v04 作用相同；关键新增是 make_tma_atom，它在 host 生成硬件 descriptor。
 // Setup params for an NT GEMM
 template <class TA, class TB, class TC,
           class Alpha, class Beta>
@@ -315,6 +333,7 @@ gemm_nt(int m, int n, int k,
   Tensor mB = make_tensor(B, make_shape(N,K), dB);
 
   // Create TMA Atoms with the desired copy operation on the source and destination
+  // SM90_TMA_LOAD 指定 global→shared；用第 0 stage 推导目标 layout，硬件随后可复用 descriptor。
   Copy_Atom tmaA = make_tma_atom(SM90_TMA_LOAD{}, mA, sA(_,_,0), make_shape(bM,bK));
   Copy_Atom tmaB = make_tma_atom(SM90_TMA_LOAD{}, mB, sB(_,_,0), make_shape(bN,bK));
 

@@ -1,6 +1,7 @@
 // 教学目标：二维 register tile + float4 向量化搬运。
 // 技巧：每线程维护一个小型 C 子矩阵，提高 A/B 寄存器复用；float4 只在地址和
 // 维度满足 16-byte 对齐时走快路径，边界必须回退到标量访问，不能牺牲正确性。
+// 基础机制见 v01–v04；本文件重点解释 4×4 register tile 与 16-byte vector load。
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 
@@ -38,21 +39,27 @@ __global__ void init_data(float* p,size_t count,int salt){
 }
 
 __global__ void gemm_fp32_v05(const float* A,const float* B,float* C,int M,int N,int K){
+  // CTA 输出 64×64；16×16=256 个线程，每线程负责一个 4×4 微块。
   __shared__ float As[64][16];
   __shared__ float Bs[16][64];
   int n0=blockIdx.x*64+threadIdx.x*4;
   int m0=blockIdx.y*64+threadIdx.y*4;
+  // 把二维线程号展平，重新分工为协作加载者；每线程搬连续 4 个 float=16 bytes。
   int tid=threadIdx.y*16+threadIdx.x;
+  // 16 个 accumulator 增加寄存器占用，但让每次 A/B 寄存器读取产生 16 次 FMA。
   float acc[4][4]={{0.0f}};
   for(int k0=0;k0<K;k0+=16){
     int ar=tid/4,ak4=(tid%4)*4;
     int br=tid/16,bc4=(tid%16)*4;
     int gm=blockIdx.y*64+ar,gk=k0+ak4;
     int gkb=k0+br,gn=blockIdx.x*64+bc4;
+    // float4 需要首地址 16-byte 对齐且 4 个元素全在界内；K%4==0 保证每行起点对齐。
     if((K&3)==0 && gm<M && gk+3<K){
+      // reinterpret_cast 仅改变指针视图，不做数值转换；一次向量 load 取回 x/y/z/w。
       float4 v=*reinterpret_cast<const float4*>(&A[size_t(gm)*K+gk]);
       As[ar][ak4]=v.x;As[ar][ak4+1]=v.y;As[ar][ak4+2]=v.z;As[ar][ak4+3]=v.w;
     }else{
+      // 任一对齐/边界条件不满足就走安全的标量路径，并对越界元素补 0。
       #pragma unroll
       for(int q=0;q<4;q++) As[ar][ak4+q]=(gm<M && gk+q<K)?A[size_t(gm)*K+gk+q]:0.0f;
     }

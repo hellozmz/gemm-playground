@@ -1,6 +1,7 @@
 // 教学目标：第一次切换到 warp-level WMMA/Tensor Core。
 // 一个 warp 协同计算 MMA tile，所有 lane 必须一致参与 load/mma/store；
 // BF16×BF16 使用 FP32 accumulator，最后显式转换为 BF16 output。
+// 通用 CUDA、BF16 和 SMEM 解释见前序版本；这里首次详细解释 WMMA fragment。
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 #include <cuda_bf16.h>
@@ -39,6 +40,8 @@ __global__ void init_data(__nv_bfloat16* p,size_t count,int salt){
   if(i<count) p[i]=__float2bfloat16(float(int((i*17+salt*13)%31)-15)/16.0f);
 }
 
+// WMMA 要求固定 tile/对齐且 warp 中所有 lane 一致参与。任一维度不是 16 的整数倍时，
+// host 端改走这个标量 fallback，从而保留通用 shape 正确性；它不是性能主路径。
 __global__ void gemm_bf16_v03_boundary(const __nv_bfloat16* A,const __nv_bfloat16* B,__nv_bfloat16* C,int M,int N,int K){
   int n=blockIdx.x*blockDim.x+threadIdx.x;
   int m=blockIdx.y*blockDim.y+threadIdx.y;
@@ -51,18 +54,25 @@ __global__ void gemm_bf16_v03_boundary(const __nv_bfloat16* A,const __nv_bfloat1
 
 __global__ void gemm_bf16_v03(const __nv_bfloat16* A,const __nv_bfloat16* B,__nv_bfloat16* C,int M,int N,int K){
   using namespace nvcuda;
+  // 128-thread CTA = 4 warps；每个 warp 共同计算一个 16×16 C tile。
   int warp=threadIdx.x/32,lane=threadIdx.x%32;
   int wm=warp/2,wn=warp%2;
   int m0=blockIdx.y*32+wm*16,n0=blockIdx.x*32+wn*16;
+  // fragment 是分散保存在一个 warp 32 个 lane 寄存器中的逻辑矩阵，不能假设某个
+  // lane 持有哪个元素。matrix_a/matrix_b/accumulator 分别描述 MMA 的两个输入和累加器。
   wmma::fragment<wmma::matrix_a,16,16,16,__nv_bfloat16,wmma::row_major> af;
   wmma::fragment<wmma::matrix_b,16,16,16,__nv_bfloat16,wmma::row_major> bf;
   wmma::fragment<wmma::accumulator,16,16,16,float> cf;
+  // alpha=1,beta=0，因此 accumulator 从 0 开始。
   wmma::fill_fragment(cf,0.0f);
   for(int k0=0;k0<K;k0+=16){
+    // leading dimension 分别是 K 和 N；所有 lane 协作从 global memory 装入 fragment。
     wmma::load_matrix_sync(af,A+size_t(m0)*K+k0,K);
     wmma::load_matrix_sync(bf,B+size_t(k0)*N+n0,N);
+    // 一次 warp-level 16×16×16 BF16 MMA，输入 BF16、累加器 FP32，映射到 Tensor Core。
     wmma::mma_sync(cf,af,bf,cf);
   }
+  // accumulator fragment 是 float，先协作写到 SMEM，再由各 lane 显式转为 BF16 output。
   __shared__ float out[4][256];
   wmma::store_matrix_sync(out[warp],cf,16,wmma::mem_row_major);
   __syncwarp();
@@ -73,6 +83,8 @@ __global__ void gemm_bf16_v03(const __nv_bfloat16* A,const __nv_bfloat16* B,__nv
 }
 
 float median_ms(const Options& o,const __nv_bfloat16* A,const __nv_bfloat16* BT,__nv_bfloat16* C){
+  // 对齐 shape 使用 4-warp Tensor Core kernel；其他 shape 使用 fallback。两个分支必须
+  // 分开理解：8192³ 的性能结果只来自 aligned 主路径。
   bool aligned=(o.m%16==0&&o.n%16==0&&o.k%16==0);
   dim3 block=aligned?dim3(128):dim3(16,16);
   dim3 grid=aligned?dim3((o.n+31)/32,(o.m+31)/32):dim3((o.n+15)/16,(o.m+15)/16);
