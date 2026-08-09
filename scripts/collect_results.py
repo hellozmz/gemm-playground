@@ -4,7 +4,7 @@
 教学原则：不手抄性能、不把 mean 冒充 median，也不把未运行 reference 写成正确。
 """
 from __future__ import annotations
-import argparse, csv, re, subprocess
+import argparse, csv, re
 from pathlib import Path
 
 OPT = {
@@ -36,10 +36,7 @@ def read_result(path: Path):
 def clean_num(s: str) -> str: return s.replace(",", "")
 
 def main():
- ap=argparse.ArgumentParser(); ap.add_argument("--root",type=Path,default=Path(".")); ap.add_argument("--git-sha"); a=ap.parse_args(); root=a.root
- if not a.git_sha:
-  try: a.git_sha=subprocess.check_output(["git","rev-parse","--short","HEAD"],cwd=root,text=True,stderr=subprocess.DEVNULL).strip()
-  except Exception: a.git_sha="unknown"
+ ap=argparse.ArgumentParser(); ap.add_argument("--root",type=Path,default=Path(".")); ap.add_argument("--git-sha",default="789330d",help="产生这些原始性能数据的代码提交，而不是重建报告时的 HEAD"); a=ap.parse_args(); root=a.root
  lib=list(read_result(root/"results/library-baselines-8192.csv"))
  ceilings={p["dtype"]:float(p["tflops"]) for p in lib if p["version"].startswith("cublaslt_")}
  fields="timestamp git_sha gpu version track dtype m n k time_ms timing_statistic p10_ms p90_ms tflops cublaslt_tflops ratio_to_cublas validation max_abs max_rel optimization".split()
