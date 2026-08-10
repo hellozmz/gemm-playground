@@ -1,1 +1,1 @@
-/mnt/nvme1n1/ml_research/zmz/workspace/playground/bf16/v05_tma/build/gemm_bench 8192 8192 8192 N T 
+ncu --kernel-name regex:gemm_device --launch-skip 10 --launch-count 1 --import-source yes --set full --export /mnt/nvme1n1/ml_research/zmz/workspace/playground/results/ncu/bf16/v05_tma/8192x8192x8192/full --force-overwrite /mnt/nvme1n1/ml_research/zmz/workspace/playground/bf16/v05_tma/build/gemm_bench 8192 8192 8192 N T

@@ -1,0 +1,1 @@
+ncu --kernel-name regex:gemm_fp32_v01 --launch-skip 10 --launch-count 1 --import-source yes --set full --export /mnt/nvme1n1/ml_research/zmz/workspace/playground/results/ncu/fp32/v01_naive/8192x8192x8192/full --force-overwrite /mnt/nvme1n1/ml_research/zmz/workspace/playground/fp32/v01_naive/build/gemm_bench --m 8192 --n 8192 --k 8192 --warmup 11 --iters 1 --no-reference

@@ -21,10 +21,16 @@ esac
 NCU_CMD=(ncu
   --kernel-name "regex:${KERNEL_REGEX}"
   --launch-skip 10 --launch-count 1
+  # -lineinfo 建立 SASS/PTX 到源码行的映射；--import-source 将远程源码嵌入
+  # .ncu-rep，使报告复制到无 CUDA/GPU 的本地 Mac 后仍能显示 CUDA Source。
+  --import-source yes
   "${SECTIONS[@]}"
   --export "$OUTPUT" --force-overwrite
   "$@")
-printf '%q ' "${NCU_CMD[@]}" > "${OUTPUT}.command.txt"; printf '\n' >> "${OUTPUT}.command.txt"
+# 逐参数写入 shell-escaped 命令，但不在行尾留下空格，保证记录可直接复制且通过 diff --check。
+printf '%q' "${NCU_CMD[0]}" > "${OUTPUT}.command.txt"
+printf ' %q' "${NCU_CMD[@]:1}" >> "${OUTPUT}.command.txt"
+printf '\n' >> "${OUTPUT}.command.txt"
 # flock 串行化 GPU profiling，避免多个版本并行采集导致报告相互污染。
 flock "$GPU_LOCK" "${NCU_CMD[@]}"
 # raw page 是 collect_results.py 的唯一输入，避免人工从 UI 抄数。
