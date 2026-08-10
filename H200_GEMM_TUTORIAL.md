@@ -69,7 +69,30 @@ NCU 公共脚本使用 `--launch-skip 10 --launch-count 1`，分别采集：
 - `stalls`：Scheduler、Warp State、Occupancy、Launch、Source Counters；
 - `full`：关键教学证据和统一指标抽取。
 
-`.ncu-rep` 体积大而不进 Git；对应 target command 和 raw CSV 进入 Git，完整 NCU 参数由公共脚本与 profile mode 固定。重新生成：
+所有 CMake target 都用 `-lineinfo` 保留 CUDA 源码行映射；公共 NCU 脚本同时使用
+`--import-source yes`，将远程源码嵌入 `.ncu-rep`。因此报告复制到没有 GPU、也没有
+远程绝对路径的 Mac 后，仍可在 Nsight Compute 的 `Source` 页面查看 CUDA Source、
+PTX 和 SASS。只增加 `-lineinfo` 不足以保证离线报告包含源码。
+
+完整重采不是临时 shell 循环。仓库提供固定入口：
+
+```bash
+# 前台执行：检查 14 个版本的 -lineinfo，依次构建、采集 full、最后验证
+./scripts/ncu/capture_all_full.sh all
+
+# 也可以只采一条路线
+./scripts/ncu/capture_all_full.sh fp32
+./scripts/ncu/capture_all_full.sh bf16
+
+# 在可观察的 tmux 会话中执行
+./scripts/tmux/capture_all_full.sh all
+tmux attach -t ncu-source-recapture
+
+# 不重新采集，只验证报告、CSV 和命令记录是否齐全
+./scripts/ncu/verify_full_reports.sh all
+```
+
+默认情况下非 full 的 `.ncu-rep` 体积大而不进 Git；每个优化版本的 `8192³ full.ncu-rep`、完整 NCU command 和 raw CSV 进入 Git，采集参数由公共脚本与 profile mode 固定。重新导出 raw CSV：
 
 ```bash
 ncu --import report.ncu-rep --csv --page raw > report.csv
