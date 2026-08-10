@@ -65,7 +65,7 @@ NCU full 指标显示 v08：
 - Git identity：`hellozmz <407190054@qq.com>`；
 - CUTLASS 版本和 checksum 已固定；
 - 每版拥有 build/run/profile/README；
-- NCU command 与 raw CSV 已跟踪，二进制 `.ncu-rep` 有意忽略；
+- NCU command 与 raw CSV 已跟踪；每个 FP32/BF16 优化版本的 `8192³ full.ncu-rep` 均嵌入 CUDA 源码并进入 Git，其他模式的二进制报告仍默认忽略；
 - `scripts/collect_results.py` 从原始结果重建 canonical CSV；
 - `scripts/plot_progress.py` 从 canonical CSV 重建图；
 - tmux 会话保留，便于查看历史窗口；

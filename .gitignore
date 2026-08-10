@@ -1,5 +1,6 @@
 build/
 **/build/
+.DS_Store
 *.ncu-rep
 # 每个优化版本的 full 报告都嵌入 CUDA 源码，供本地 Nsight Compute 离线分析。
 !results/ncu/**/8192x8192x8192/full.ncu-rep
