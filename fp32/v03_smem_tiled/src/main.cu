@@ -16,7 +16,15 @@
 #define CUDA_CHECK(x) do { cudaError_t e=(x); if(e!=cudaSuccess){std::fprintf(stderr,"CUDA %s:%d: %s\n",__FILE__,__LINE__,cudaGetErrorString(e)); std::exit(1);} } while(0)
 #define CUBLAS_CHECK(x) do { cublasStatus_t s=(x); if(s!=CUBLAS_STATUS_SUCCESS){std::fprintf(stderr,"cuBLAS %s:%d: %d\n",__FILE__,__LINE__,int(s)); std::exit(1);} } while(0)
 
-struct Options { int m=8192,n=8192,k=8192,warmup=10,iters=20; bool reference=true; };
+struct Options {
+  int m=8192,n=8192,k=8192,warmup=10,iters=20;
+  bool reference=true;
+  bool use_bk_kernel=false;
+};
+
+// 当前教学版本在 M、N、K 三个方向都采用 16。把常量命名出来，避免代码中的
+// “16”既可能表示线程块尺寸，又可能表示 K 方向每轮处理的元素数。
+constexpr int kTileSize=16;
 
 Options parse(int argc,char** argv){
   Options o;
@@ -27,6 +35,12 @@ Options parse(int argc,char** argv){
     else if(!std::strcmp(argv[i],"--k")) o.k=next();
     else if(!std::strcmp(argv[i],"--warmup")) o.warmup=next();
     else if(!std::strcmp(argv[i],"--iters")) o.iters=next();
+    else if(!std::strcmp(argv[i],"--kernel")){
+      if(++i>=argc){std::fprintf(stderr,"missing kernel name: readable or bk\n");std::exit(2);}
+      if(!std::strcmp(argv[i],"readable")) o.use_bk_kernel=false;
+      else if(!std::strcmp(argv[i],"bk")) o.use_bk_kernel=true;
+      else {std::fprintf(stderr,"unknown kernel: %s (expected readable or bk)\n",argv[i]);std::exit(2);}
+    }
     else if(!std::strcmp(argv[i],"--no-reference")) o.reference=false;
     else {std::fprintf(stderr,"unknown argument: %s\n",argv[i]);std::exit(2);}
   }
@@ -38,7 +52,87 @@ __global__ void init_data(float* p,size_t count,int salt){
   if(i<count) p[i]=float(int((i*17+salt*13)%31)-15)/16.0f;
 }
 
-__global__ void gemm_fp32_v03(const float* A,const float* B,float* C,int M,int N,int K){
+__global__ void gemm_fp32_v03(const float* matrix_a,
+                              const float* matrix_b,
+                              float* matrix_c,
+                              int row_count_m,
+                              int column_count_n,
+                              int reduction_size_k){
+  // 一个 block 计算 C 的一个 16×16 输出 tile。为计算这个输出 tile，当前 K
+  // 分段需要 A 的 [16行M][16列K] 和 B 的 [16行K][16列N]。
+  // Shared Memory 是整个 block 共用的临时窗口，下一轮 K 分段会覆盖它们。
+  __shared__ float shared_a_tile[kTileSize][kTileSize];
+  __shared__ float shared_b_tile[kTileSize][kTileSize];
+
+  // 先给线程在本 tile 中的二维位置命名。后面所有矩阵坐标都由这两个局部
+  // 坐标推导，不再让 threadIdx.x/y 在不同语境中反复改变含义。
+  const int local_column_in_tile=threadIdx.x;
+  const int local_row_in_tile=threadIdx.y;
+
+  // 当前线程最终负责一个 C 元素：C[output_row][output_column]。
+  // blockIdx 选择 C 的哪个输出 tile，线程局部坐标选择 tile 中的哪个元素。
+  const int output_tile_column_begin=blockIdx.x*kTileSize;
+  const int output_tile_row_begin=blockIdx.y*kTileSize;
+  const int output_column=output_tile_column_begin+local_column_in_tile;
+  const int output_row=output_tile_row_begin+local_row_in_tile;
+
+  // 每个线程拥有自己的累加器。它跨越所有 K tile 保留部分和，最后写入自己
+  // 负责的 C[output_row][output_column]。
+  float output_value=0.0f;
+
+  // 将完整 K 轴分成 [0,16)、[16,32)...。reduction_tile_begin 是当前
+  // K tile 的全局起点；tile_k_offset 才是计算时在 tile 内遍历的 K 偏移。
+  for(int reduction_tile_begin=0;
+      reduction_tile_begin<reduction_size_k;
+      reduction_tile_begin+=kTileSize){
+    // 256 个线程协作搬运两个 16×16 tile，每个线程分别搬一个 A 元素和
+    // 一个 B 元素。A 的 K 是列坐标，B 的 K 是行坐标。
+    const int a_global_row=output_row;
+    const int a_global_column_k=reduction_tile_begin+local_column_in_tile;
+    const int b_global_row_k=reduction_tile_begin+local_row_in_tile;
+    const int b_global_column=output_column;
+
+    // row-major 一维地址 = 行号 × 每行元素数 + 列号：
+    // A[M][K] 每行有 K 个元素；B[K][N] 每行有 N 个元素。
+    // 越界处补 0，所有线程仍会到达后面的两个同步点。
+    shared_a_tile[local_row_in_tile][local_column_in_tile]=
+        (a_global_row<row_count_m && a_global_column_k<reduction_size_k)
+            ? matrix_a[size_t(a_global_row)*reduction_size_k+a_global_column_k]
+            : 0.0f;
+    shared_b_tile[local_row_in_tile][local_column_in_tile]=
+        (b_global_row_k<reduction_size_k && b_global_column<column_count_n)
+            ? matrix_b[size_t(b_global_row_k)*column_count_n+b_global_column]
+            : 0.0f;
+
+    // 当前线程计算时还要读取其他线程搬入的元素，因此必须等待 tile 填满。
+    __syncthreads();
+
+    // 当前线程取 A tile 中属于 output_row 的一行，以及 B tile 中属于
+    // output_column 的一列，完成本轮 16 个乘加。
+    #pragma unroll
+    for(int tile_k_offset=0;tile_k_offset<kTileSize;tile_k_offset++){
+      const float a_value=shared_a_tile[local_row_in_tile][tile_k_offset];
+      const float b_value=shared_b_tile[tile_k_offset][local_column_in_tile];
+      output_value=fmaf(a_value,b_value,output_value);
+    }
+
+    // 防止先完成计算的线程覆盖 Shared Memory，而其他线程仍在读取当前 tile。
+    __syncthreads();
+  }
+
+  if(output_row<row_count_m && output_column<column_count_n){
+    matrix_c[size_t(output_row)*column_count_n+output_column]=output_value;
+  }
+}
+
+// 重构前的紧凑版本（bk = backup）。它与上面的 gemm_fp32_v03 算法完全相同，
+// 特意保留原变量名和表达式，便于把两份代码逐行对照：
+//   n  <=> output_column       m  <=> output_row
+//   k0 <=> reduction_tile_begin
+//   ak <=> a_global_column_k   bk <=> b_global_row_k
+//   As <=> shared_a_tile       Bs <=> shared_b_tile
+//   acc <=> output_value
+__global__ void gemm_fp32_v03_bk(const float* A,const float* B,float* C,int M,int N,int K){
   // __shared__ 分配“每个 CTA 一份”的片上 SRAM；同一 block 的 256 个线程可共享，
   // 不同 block 互不可见。两个 16×16 tile 把每个 global 元素复用约 16 次。
   __shared__ float As[16][16];
@@ -64,14 +158,21 @@ __global__ void gemm_fp32_v03(const float* A,const float* B,float* C,int M,int N
   if(m<M && n<N) C[size_t(m)*N+n]=acc;
 }
 
+void launch_selected_kernel(const Options& o,dim3 grid,dim3 block,
+                            const float* A,const float* B,float* C){
+  if(o.use_bk_kernel) gemm_fp32_v03_bk<<<grid,block>>>(A,B,C,o.m,o.n,o.k);
+  else gemm_fp32_v03<<<grid,block>>>(A,B,C,o.m,o.n,o.k);
+}
+
 float median_ms(const Options& o,const float* A,const float* BT,float* C){
-  dim3 block(16,16),grid((o.n+15)/16,(o.m+15)/16);
-  for(int i=0;i<o.warmup;i++) gemm_fp32_v03<<<grid,block>>>(A,BT,C,o.m,o.n,o.k);
+  dim3 block(kTileSize,kTileSize),
+       grid((o.n+kTileSize-1)/kTileSize,(o.m+kTileSize-1)/kTileSize);
+  for(int i=0;i<o.warmup;i++) launch_selected_kernel(o,grid,block,A,BT,C);
   CUDA_CHECK(cudaDeviceSynchronize());
   cudaEvent_t start,stop; CUDA_CHECK(cudaEventCreate(&start)); CUDA_CHECK(cudaEventCreate(&stop));
   std::vector<float> times; times.reserve(o.iters);
   for(int i=0;i<o.iters;i++){
-    CUDA_CHECK(cudaEventRecord(start)); gemm_fp32_v03<<<grid,block>>>(A,BT,C,o.m,o.n,o.k); CUDA_CHECK(cudaEventRecord(stop));
+    CUDA_CHECK(cudaEventRecord(start)); launch_selected_kernel(o,grid,block,A,BT,C); CUDA_CHECK(cudaEventRecord(stop));
     CUDA_CHECK(cudaEventSynchronize(stop)); float ms; CUDA_CHECK(cudaEventElapsedTime(&ms,start,stop)); times.push_back(ms);
   }
   CUDA_CHECK(cudaEventDestroy(start)); CUDA_CHECK(cudaEventDestroy(stop));
@@ -95,6 +196,7 @@ int main(int argc,char** argv){
     CUBLAS_CHECK(cublasDestroy(h)); CUDA_CHECK(cudaFree(R));
   }
   std::printf("version,track,dtype,m,n,k,median_ms,tflops,correct,max_abs,optimization\n");
-  std::printf("v03_smem_tiled,fp32,fp32,%d,%d,%d,%.6f,%.6f,%s,%.9g,shared_memory_tiling\n",o.m,o.n,o.k,ms,tflops,correct?"true":"false",max_abs);
+  std::printf("v03_smem_tiled%s,fp32,fp32,%d,%d,%d,%.6f,%.6f,%s,%.9g,shared_memory_tiling\n",
+              o.use_bk_kernel?"_bk":"",o.m,o.n,o.k,ms,tflops,correct?"true":"false",max_abs);
   CUDA_CHECK(cudaFree(A)); CUDA_CHECK(cudaFree(BT)); CUDA_CHECK(cudaFree(C)); return correct?0:3;
 }
