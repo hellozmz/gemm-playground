@@ -9,6 +9,8 @@
 - [性能图](reports/figures/h200-gemm-progress.png)
 - [任务与复现清单](task_plan.md)
 
+概念总览参考：[从 GEMM 到 DeepGEMM：GPU 矩阵计算原理与优化](https://blog.csdn.net/daydayup858/article/details/149740943)（CSDN，2025-07）是一篇中文入门综述，从 naive GEMM 的分块（Tiling）与 SIMD 讲起，经 GPU 架构（SM/Warp/SIMT、内存层次、Tensor Core），到 cuBLAS/CUTLASS/DeepGEMM（FP8、MoE 分组 GEMM、Hopper TMA、warp-specialized），与本项目「naive CUDA GEMM → Hopper TMA/WGMMA」的演进路线一致，适合作为概念地图；其中硬件参数与性能数字请以 CUDA/CUTLASS 官方文档和本项目实测为准。
+
 ## FP32 六课可视化伴读
 
 只看 CUDA 索引代码不容易建立 tile、线程和内存层次的空间关系。建议按下表将在线图解与 `fp32/v01`–`v06` 源码一起阅读：
